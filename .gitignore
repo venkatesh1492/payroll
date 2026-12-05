@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+*.log
+# never commit payroll data or backups
+*.json.bak
+SVTVP_Payroll_Backup_*.json

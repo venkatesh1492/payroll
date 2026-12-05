@@ -1,0 +1,187 @@
+"""End-to-end test of the built app against the local stand-in database, in headless Chrome."""
+import json
+import sys
+from playwright.sync_api import sync_playwright
+
+URL = "http://localhost:8765/"
+fails = []
+
+
+def check(name, cond, info=""):
+    print(("PASS " if cond else "FAIL ") + name + (f"  [{info}]" if info and not cond else ""))
+    if not cond:
+        fails.append(name)
+
+
+JS_SETUP = r"""
+async () => {
+  const A = window.__api;
+  const r = {};
+  const aad = (p11) => { const D=[[0,1,2,3,4,5,6,7,8,9],[1,2,3,4,0,6,7,8,9,5],[2,3,4,0,1,7,8,9,5,6],[3,4,0,1,2,8,9,5,6,7],[4,0,1,2,3,9,5,6,7,8],[5,9,8,7,6,0,4,3,2,1],[6,5,9,8,7,1,0,4,3,2],[7,6,5,9,8,2,1,0,4,3],[8,7,6,5,9,3,2,1,0,4],[9,8,7,6,5,4,3,2,1,0]];
+    const P=[[0,1,2,3,4,5,6,7,8,9],[1,5,7,6,2,8,3,0,9,4],[5,8,0,3,7,9,6,1,4,2],[8,9,1,6,0,4,3,5,2,7],[9,4,5,3,1,2,6,8,7,0],[4,2,8,6,5,7,3,9,0,1],[2,7,9,3,8,0,6,4,1,5],[7,0,4,6,9,1,3,2,5,8]];
+    const inv=[0,4,3,2,1,5,6,7,8,9]; let c=0; [...p11].reverse().forEach((ch,i)=>{c=D[c][P[(i+1)%8][+ch]]}); return p11+inv[c]; };
+  await A("/api/settings/company", { method: "PUT", body: { name: "Demo Company Pvt Ltd", address: "No. 1, Demo Street, Chennai 600001" } });
+  const people = [
+    { emp_code: "E001", name: "Arun Kumar", category: "EMPLOYEE", doj: "2024-06-03", monthly_ctc: 30000, pan: "AKPPK1234L", aadhaar: aad("23456789012"), pf_member: true, uan: "101234567890" },
+    { emp_code: "E002", name: "Priya Raman", category: "EMPLOYEE", doj: "2023-04-01", monthly_ctc: 60000, pan: "BRPPR2345M", aadhaar: aad("34567890123"), pf_member: true },
+    { emp_code: "E003", name: "Karthik S", category: "EMPLOYEE", doj: "2026-08-16", monthly_ctc: 18000, pan: "CKSPS3456N", aadhaar: aad("45678901234"), pf_member: true },
+    { emp_code: "E004", name: "Divya M", category: "EMPLOYEE", doj: "2025-11-10", monthly_ctc: 22000, pan: "DMPPD4567P", aadhaar: aad("56789012345"), pf_member: true },
+    { emp_code: "P001", name: "Suresh N", category: "PROFESSIONAL", doj: "2025-04-01", monthly_ctc: 45000, pan: "ESNPS5678Q", tds_rate: 10 },
+    { emp_code: "P002", name: "Lakshmi V", category: "PROFESSIONAL", doj: "2025-04-01", monthly_ctc: 30000, pan: "FLVPL6789R", tds_rate: 10, tds_mode: "FORM149" },
+    { emp_code: "A001", name: "Meena R", category: "ARTICLE", doj: "2025-07-01", monthly_ctc: 9000, article_course: "CA", article_start: "2025-07-01" },
+  ];
+  const ids = {};
+  for (const p of people) {
+    const e = await A("/api/employees", { body: { department: "Audit", designation: "Associate", bank_name: "HDFC Bank", bank_account: "50100123456" + p.emp_code.slice(1), ifsc: "HDFC0001234", ...p } });
+    ids[p.emp_code] = e.id;
+    for (const it of e.onboarding) if (!(p.emp_code === "E003" && it.label.includes("Zoho"))) await A(`/api/employees/${e.id}/onboarding/${it.id}`, { method: "PUT", body: { done: true } });
+  }
+  r.e003 = await A(`/api/employees/${ids.E003}`);
+  for (const c of ["E001", "E002", "E004"]) await A(`/api/employees/${ids[c]}/probation`, { body: { decision: "UNCHANGED" } });
+  const rows = ["emp_code,date,in_time,out_time,status"];
+  const special = { "E001|3": ["09:50","18:30",""], "E001|4": ["10:10","18:30",""], "E001|5": ["09:30","17:30",""], "E001|6": ["09:30","20:00",""],
+    "E002|12": ["","","LEAVE"], "E002|13": ["","","ABSENT"], "E004|18": ["09:28","",""] };
+  for (let d = 1; d <= 30; d++) {
+    const ds = `2026-11-${String(d).padStart(2,"0")}`;
+    if (new Date(ds + "T00:00:00Z").getUTCDay() === 0) continue;
+    for (const c of Object.keys(ids)) { const s = special[`${c}|${d}`] || ["09:2" + (d % 10), "18:3" + (d % 7), ""]; rows.push(`${c},${ds},${s[0]},${s[1]},${s[2]}`); }
+  }
+  const fd = new FormData(); fd.append("file", new File([rows.join("\n")], "nov.csv"));
+  r.import = await A("/api/attendance/import", { form: fd });
+  const bad = new FormData(); bad.append("file", new File(["emp_code,date,in_time,out_time\nZZZ,2026-11-02,09:30,18:30\n"], "bad.csv"));
+  try { await A("/api/attendance/import", { form: bad }); r.badImport = "accepted"; } catch (e) { r.badImport = e.list?.[0] || e.message; }
+  await A("/api/advances", { body: { employee_id: ids.E001, given_on: "2026-10-20", amount: 10000, installment: 2500, recovery_start: "2026-11-01", note: "Medical" } });
+  let run = await A("/api/payroll/runs", { body: { month: "2026-11" } });
+  r.firstErrors = Object.fromEntries(run.rows.map((x) => [x.emp_code, Object.keys(x.errors).sort()]));
+  try { await A("/api/payroll/runs/2026-11/finalize", { method: "POST" }); r.finalizeBlocked = false; } catch (e) { r.finalizeBlocked = e.message; }
+  await A(`/api/payroll/runs/2026-11/inputs/${ids.E002}`, { method: "PUT", body: { incentive: 5000, conveyance_actual: 1200, arrears: 0 } });
+  await A(`/api/employees/${ids.E003}/probation`, { body: { decision: "UNCHANGED", remarks: "Confirmed" } });
+  await A("/api/attendance", { method: "PUT", body: { employee_id: ids.E004, day: "2026-11-18", in_time: "09:28", out_time: "18:31", note: "fix" } });
+  await A("/api/payroll/runs/2026-11/fill-zero", { method: "POST" });
+  run = await A(`/api/payroll/runs/2026-11/inputs/${ids.E001}`, { method: "PUT", body: { incentive: 0, conveyance_actual: 650, arrears: 1500, arrears_pf: true, arrears_esi: false, arrears_pt: true } });
+  r.preErrors = run.rows.filter((x) => x.has_errors).map((x) => [x.emp_code, x.errors]);
+  const fin = await A("/api/payroll/runs/2026-11/finalize", { method: "POST" });
+  r.final = { status: fin.run.status, net: fin.run.net_total, gross: fin.run.gross_total,
+    lines: Object.fromEntries(fin.rows.map((x) => [x.emp_code, [x.line.paid_days, x.line.gross_pay, x.line.pf_employee, x.line.esi_employee, x.line.pt, x.line.tds, x.line.advance_deduction, x.line.net_pay]])),
+    nd: Object.fromEntries(fin.rows.map((x) => [x.emp_code, x.line.tds_not_deducted])) };
+  const tryErr = async (f) => { try { await f(); return "allowed"; } catch (e) { return e.status; } };
+  r.lockAtt = await tryErr(() => A("/api/attendance", { method: "PUT", body: { employee_id: ids.E001, day: "2026-11-05", status: "ABSENT" } }));
+  r.lockInput = await tryErr(() => A(`/api/payroll/runs/2026-11/inputs/${ids.E001}`, { method: "PUT", body: { incentive: 1 } }));
+  r.lockRev = await tryErr(() => A(`/api/employees/${ids.E001}/revisions`, { body: { effective_from: "2026-11-01", monthly_ctc: 40000, reason: "Annual" } }));
+  r.skipMonth = await tryErr(() => A("/api/payroll/runs", { body: { month: "2027-01" } }));
+  const sizes = {};
+  for (const k of ["register.xlsx", "register.pdf", "payslips.pdf", "bank.xlsx"]) { window.__lastDownload = null; await A(`/api/payroll/runs/2026-11/${k}`); sizes[k] = window.__lastDownload ? [window.__lastDownload.filename, window.__lastDownload.blob.size] : null; }
+  r.sizes = sizes;
+  window.__lastDownload = null; await A("/api/reports/form149.xlsx?fy=2026-04-01");
+  const dl = window.__lastDownload; r.f149name = dl?.filename;
+  r.f149 = dl ? btoa(String.fromCharCode(...new Uint8Array(await dl.blob.arrayBuffer()))) : null;
+  r.f149none = await tryErr(() => A("/api/reports/form149.xlsx?fy=2025-04-01"));
+  const base = { category: "PROFESSIONAL", doj: "2026-11-01", monthly_ctc: 10000, bank_name: "HDFC Bank", bank_account: "50100999999", ifsc: "HDFC0001234", tds_rate: 20, tds_mode: "FORM149" };
+  const fieldErr = async (b) => { try { await A("/api/employees", { body: b }); return "allowed"; } catch (e) { return JSON.stringify(e.fields || e.message); } };
+  r.f149at20 = await fieldErr({ ...base, emp_code: "X1", name: "X One", pan: "GXOPX1234S" });
+  r.f149nopan = await fieldErr({ ...base, emp_code: "X2", name: "X Two", tds_rate: 10 });
+  r.p002 = await A(`/api/employees/${ids.P002}`);
+  // December: advance and the leave/attendance carry
+  const rows2 = ["emp_code,date,in_time,out_time,status"];
+  for (let d = 1; d <= 31; d++) { const ds = `2026-12-${String(d).padStart(2,"0")}`; if (new Date(ds + "T00:00:00Z").getUTCDay() === 0) continue; for (const c of Object.keys(ids)) rows2.push(`${c},${ds},09:30,18:30,`); }
+  const fd2 = new FormData(); fd2.append("file", new File([rows2.join("\n")], "dec.csv"));
+  await A("/api/attendance/import", { form: fd2 });
+  const dec = await A("/api/payroll/runs", { body: { month: "2026-12" } });
+  const e1 = dec.rows.find((x) => x.emp_code === "E001");
+  r.decAdvance = [e1.line.advance_deduction, e1.line.advance_balance_after];
+  r.reopenNovBlocked = await tryErr(() => A("/api/payroll/runs/2026-11/reopen", { body: { reason: "Correct incentive" } }));
+  await A("/api/payroll/runs/2026-12/fill-zero", { method: "POST" });
+  await A("/api/payroll/runs/2026-12/finalize", { method: "POST" });
+  r.advAfterDec = (await A("/api/advances")).map((a) => a.balance);
+  r.reopenNoReason = await tryErr(() => A("/api/payroll/runs/2026-12/reopen", { body: { reason: "" } }));
+  r.reopen = (await A("/api/payroll/runs/2026-12/reopen", { body: { reason: "Correct incentive" } })).run.status;
+  r.advAfterReopen = (await A("/api/advances")).map((a) => a.balance);
+  r.leave = (await A("/api/leave/balances?month=2026-12")).map((x) => [x.emp_code, x.balance]);
+  r.audit = (await A("/api/audit")).length;
+  r.ids = ids;
+  return r;
+}
+"""
+
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+    pg = b.new_page(viewport={"width": 1500, "height": 950}, accept_downloads=True)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(URL)
+    pg.evaluate("localStorage.clear(); localStorage.setItem('mockRole','ADMIN')")
+    pg.goto(URL)
+    pg.wait_for_function("window.__api !== undefined", timeout=10000)
+    pg.wait_for_timeout(800)
+    r = pg.evaluate(JS_SETUP)
+    check("employee E003 probation end = 15-11-2026", r["e003"]["probation_end"] == "2026-11-15")
+    check("attendance import 7x25 days", r["import"]["created"] == 175, r["import"])
+    check("bad CSV rejected whole", "unknown employee code" in str(r["badImport"]), r["badImport"])
+    fe = r["firstErrors"]
+    check("blank inputs red", set(["incentive", "conveyance_actual", "arrears"]) <= set(fe["E001"]), fe)
+    check("probation blocks E003", "probation" in fe["E003"], fe)
+    check("missing punch blocks E004", "attendance" in fe["E004"], fe)
+    check("finalise refused while red", isinstance(r["finalizeBlocked"], str) and "still have errors" in r["finalizeBlocked"], r["finalizeBlocked"])
+    check("no errors before finalise", r["preErrors"] == [], r["preErrors"])
+    expected = {  # from the finalised Python backend run of the same month
+        "A001": [30, 9000, 0, 0, 0, 0, 0, 9000], "E001": [29.9074, 29654, 2583, 0, 0, 0, 2500, 24571],
+        "E002": [29, 61300, 3000, 0, 0, 0, 0, 58300], "E003": [30, 16087, 695, 61, 0, 0, 0, 15331],
+        "E004": [30, 19662, 1699, 148, 0, 0, 0, 17815], "P001": [30, 45000, 0, 0, 0, 4500, 0, 40500],
+        "P002": [30, 30000, 0, 0, 0, 0, 0, 30000]}
+    for k, v in expected.items():
+        got = r["final"]["lines"][k]
+        check(f"{k} figures match hand calculation", all(abs(a - b) < 1e-6 for a, b in zip(got, v)), f"got {got} want {v}")
+    check("net total 1,95,517", r["final"]["net"] == 195517, r["final"]["net"])
+    check("Form 149 payee: TDS not deducted 3,000, deductee P001 has none", r["final"]["nd"]["P002"] == 3000 and r["final"]["nd"]["P001"] == 0, r["final"]["nd"])
+    check("Form 149 refused at 20% rate", "tds_mode" in str(r["f149at20"]), r["f149at20"])
+    check("Form 149 refused without PAN", "tds_mode" in str(r["f149nopan"]), r["f149nopan"])
+    check("employee shows tds_mode", r["p002"].get("tds_mode") == "FORM149", r["p002"].get("tds_mode"))
+    check("Form 149 working: nothing for FY 2025-26", r["f149none"] == 404, r["f149none"])
+    import base64, io, openpyxl
+    check("Form 149 working file", r["f149name"] == "Form149_Working_FY2026-27.xlsx", r["f149name"])
+    if r["f149"]:
+        open("/tmp/f149.xlsx", "wb").write(base64.b64decode(r["f149"]))
+        wb = openpyxl.load_workbook("/tmp/f149.xlsx")
+        d = wb["Monthly detail"]; sm = wb["By payee"]
+        check("Form 149 detail row", [d["B6"].value, d["C6"].value, d["D6"].value, d["F6"].value] == ["Lakshmi V", "FLVPL6789R", 30000, 3000],
+              [d["B6"].value, d["C6"].value, d["D6"].value, d["F6"].value])
+        check("Form 149 detail has one row", d["B7"].value is None, d["B7"].value)
+        check("Form 149 summary payee", sm["A6"].value == "Lakshmi V" and str(sm["D6"].value).startswith("=SUMIFS"), [sm["A6"].value, sm["D6"].value])
+    check("finalised", r["final"]["status"] == "FINALIZED")
+    check("attendance locked", r["lockAtt"] == 409, r["lockAtt"])
+    check("inputs locked", r["lockInput"] == 409, r["lockInput"])
+    check("revision into finalised month blocked", r["lockRev"] == 409, r["lockRev"])
+    check("months must run in order", r["skipMonth"] == 409, r["skipMonth"])
+    for k, v in r["sizes"].items():
+        check(f"export {k}", v is not None and v[1] > 3000, v)
+    check("Dec advance recovery 2500, balance 5000", r["decAdvance"] == [2500, 5000], r["decAdvance"])
+    check("only latest month can be reopened", r["reopenNovBlocked"] == 409, r["reopenNovBlocked"])
+    check("advance balance after Dec 5000", r["advAfterDec"] == [5000], r["advAfterDec"])
+    check("reopen needs reason", r["reopenNoReason"] == 422, r["reopenNoReason"])
+    check("reopen works", r["reopen"] == "DRAFT", r["reopen"])
+    check("reopen reverses recovery", r["advAfterReopen"] == [7500], r["advAfterReopen"])
+    check("leave: E002 used 1 day of 15", dict(r["leave"]).get("E002") == 14, r["leave"])
+    check("audit log written", r["audit"] > 30, r["audit"])
+    check("no page errors", not errors, errors[:3])
+    json.dump(r["ids"], open("/tmp/ids.json", "w"))
+    # HR role cannot do admin actions
+    pg.evaluate("localStorage.setItem('mockRole','HR')")
+    pg.goto(URL)
+    pg.wait_for_function("window.__api !== undefined", timeout=10000)
+    pg.wait_for_timeout(500)
+    hr = pg.evaluate("""async () => { const A = window.__api; const t = async (f) => { try { await f(); return 'allowed'; } catch (e) { return e.status; } };
+      return { fin: await t(() => A('/api/payroll/runs/2026-12/finalize', { method: 'POST' })),
+               set: await t(() => A('/api/settings/company', { method: 'PUT', body: { name: 'x' } })),
+               bank: await t(() => A('/api/payroll/runs/2026-12/bank.xlsx')),
+               audit: await t(() => A('/api/audit')),
+               input: await t(() => A('/api/payroll/runs/2026-12/compute', { method: 'POST' })) }; }""")
+    check("HR cannot finalise", hr["fin"] == 403, hr)
+    check("HR cannot change settings", hr["set"] == 403, hr)
+    check("HR cannot download bank file", hr["bank"] == 403, hr)
+    check("HR cannot read audit log", hr["audit"] == 403, hr)
+    check("HR can recalculate", hr["input"] == "allowed", hr)
+    pg.evaluate("localStorage.setItem('mockRole','ADMIN')")
+    b.close()
+
+print(f"\n{len(fails)} failure(s)")
+sys.exit(1 if fails else 0)

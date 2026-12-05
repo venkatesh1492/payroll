@@ -1,0 +1,75 @@
+import { useEffect, useState } from "react";
+import { MemoryRouter, Navigate, NavLink, Route, Routes } from "react-router-dom";
+import { api, User } from "./api";
+import { connect, isStandalone } from "./store";
+import { AppProvider, errText, Field, Modal, useApp } from "./ui";
+import Overview from "./pages/Overview";
+import People from "./pages/People";
+import EmployeePage from "./pages/EmployeePage";
+import AttendancePage from "./pages/Attendance";
+import PayrollPage from "./pages/Payroll";
+import LeavePage from "./pages/Leave";
+import AdvancesPage from "./pages/Advances";
+import SettingsPage from "./pages/Settings";
+import AuditPage from "./pages/Audit";
+import ProbationPrompt from "./components/ProbationPrompt";
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [fail, setFail] = useState("");
+  useEffect(() => {
+    connect().then(() => api<User>("/api/auth/me")).then(setUser).catch((e) => setFail(errText(e)));
+  }, []);
+  if (fail) return <div className="main"><div className="note err">{fail}</div></div>;
+  if (!user) return <div className="main"><p className="muted">Opening payroll…</p></div>;
+  if (user.view_only) return (
+    <div className="main"><h1>Payroll</h1>
+      <div className="note warn" style={{ marginTop: 16, maxWidth: 640 }}>You have view-only access to this app, which can't read payroll data. Ask the owner to share it with you as a Contributor (HR) or an Editor (Admin).</div>
+    </div>
+  );
+  return (
+    <AppProvider user={user} setUser={setUser}>
+      <MemoryRouter><Shell /></MemoryRouter>
+    </AppProvider>
+  );
+}
+
+function Shell() {
+  const { user, isAdmin } = useApp();
+  return (
+    <div className="shell">
+      <aside className="side">
+        <div className="brand"><b>Payroll</b><span>S V T V P &amp; Associates LLP</span></div>
+        <nav className="nav" aria-label="Main">
+          <NavLink to="/" end>Overview</NavLink>
+          <NavLink to="/payroll">Payroll</NavLink>
+          <NavLink to="/people">People</NavLink>
+          <NavLink to="/attendance">Attendance</NavLink>
+          <NavLink to="/leave">Leave</NavLink>
+          <NavLink to="/advances">Advances</NavLink>
+          {isAdmin && <><div className="sep" /><NavLink to="/settings">Settings</NavLink><NavLink to="/audit">Audit log</NavLink></>}
+        </nav>
+        <div className="who">
+          <b>{user!.full_name}</b>{isStandalone() ? "Data kept in this browser" : user!.role === "ADMIN" ? "Admin" : "HR"}
+        </div>
+      </aside>
+      <main className="main">
+        {isAdmin && <ProbationPrompt />}
+        <Routes>
+          <Route path="/" element={<Overview />} />
+          <Route path="/people" element={<People />} />
+          <Route path="/people/:id" element={<EmployeePage />} />
+          <Route path="/attendance" element={<AttendancePage />} />
+          <Route path="/payroll" element={<PayrollPage />} />
+          <Route path="/payroll/:month" element={<PayrollPage />} />
+          <Route path="/leave" element={<LeavePage />} />
+          <Route path="/advances" element={<AdvancesPage />} />
+          {isAdmin && <Route path="/settings" element={<SettingsPage />} />}
+          {isAdmin && <Route path="/audit" element={<AuditPage />} />}
+          <Route path="*" element={<Navigate to="/" />} />
+        </Routes>
+      </main>
+    </div>
+  );
+}
+
