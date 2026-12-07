@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { MemoryRouter, Navigate, NavLink, Route, Routes } from "react-router-dom";
 import { api, User } from "./api";
-import { connect, isStandalone } from "./store";
+import { connect, isStandalone, isServer } from "./store";
+import { NeedSignIn, setToken, srv } from "./serverdb";
+import SignIn from "./components/SignIn";
 import { AppProvider, errText, Field, Modal, useApp } from "./ui";
 import Overview from "./pages/Overview";
 import People from "./pages/People";
@@ -17,9 +19,19 @@ import ProbationPrompt from "./components/ProbationPrompt";
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [fail, setFail] = useState("");
+  const [signIn, setSignIn] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    connect().then(() => api<User>("/api/auth/me")).then(setUser).catch((e) => setFail(errText(e)));
+    setUser(null); setFail("");
+    connect().then(() => api<User>("/api/auth/me")).then((u) => { setUser(u); setSignIn(false); })
+      .catch((e) => { if (e instanceof NeedSignIn) setSignIn(true); else setFail(errText(e)); });
+  }, [attempt]);
+  useEffect(() => {
+    const out = () => { setUser(null); setSignIn(true); };
+    window.addEventListener("payroll-signed-out", out);
+    return () => window.removeEventListener("payroll-signed-out", out);
   }, []);
+  if (signIn) return <SignIn onDone={() => setAttempt((n) => n + 1)} />;
   if (fail) return <div className="main"><div className="note err">{fail}</div></div>;
   if (!user) return <div className="main"><p className="muted">Opening payroll…</p></div>;
   if (user.view_only) return (
@@ -51,6 +63,7 @@ function Shell() {
         </nav>
         <div className="who">
           <b>{user!.full_name}</b>{isStandalone() ? "Data kept in this browser" : user!.role === "ADMIN" ? "Admin" : "HR"}
+          {isServer() && <button className="linkish" onClick={async () => { try { await srv("logout", { body: {} }); } catch { /* */ } setToken(""); location.reload(); }}>Sign out</button>}
         </div>
       </aside>
       <main className="main">

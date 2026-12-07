@@ -3,8 +3,28 @@ import json
 import sys
 from playwright.sync_api import sync_playwright
 
-URL = "http://localhost:8765/"
+import os
+import urllib.request
+
+# E2E_SERVER=http://localhost:8766/ runs the same checks through the Netlify server build (sign-in + Postgres).
+# The server must start with an empty database and PAYROLL_SETUP_CODE=e2e-setup-code-1.
+SERVER = os.environ.get("E2E_SERVER", "")
+URL = SERVER or "http://localhost:8765/"
 fails = []
+TOK = {}
+
+
+def srv(path, body):
+    req = urllib.request.Request(URL + "srv/" + path, data=json.dumps(body).encode(), method="POST",
+                                 headers={"content-type": "application/json", **({"authorization": "Bearer " + TOK["ADMIN"]} if "ADMIN" in TOK else {})})
+    with urllib.request.urlopen(req) as r:
+        return json.loads(r.read())
+
+
+if SERVER:
+    TOK["ADMIN"] = srv("setup", {"code": "e2e-setup-code-1", "name": "Test Admin", "email": "admin@example.com", "password": "admin-password-1"})["token"]
+    srv("users", {"name": "Test HR", "email": "hr@example.com", "role": "HR", "password": "hr-password-12"})
+    TOK["HR"] = srv("login", {"email": "hr@example.com", "password": "hr-password-12"})["token"]
 
 
 def check(name, cond, info=""):
@@ -110,6 +130,7 @@ with sync_playwright() as p:
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(URL)
     pg.evaluate("localStorage.clear(); localStorage.setItem('mockRole','ADMIN')")
+    if SERVER: pg.evaluate(f"localStorage.setItem('svtvp-payroll-session', '{TOK['ADMIN']}')")
     pg.goto(URL)
     pg.wait_for_function("window.__api !== undefined", timeout=10000)
     pg.wait_for_timeout(800)
@@ -166,6 +187,7 @@ with sync_playwright() as p:
     json.dump(r["ids"], open("/tmp/ids.json", "w"))
     # HR role cannot do admin actions
     pg.evaluate("localStorage.setItem('mockRole','HR')")
+    if SERVER: pg.evaluate(f"localStorage.setItem('svtvp-payroll-session', '{TOK['HR']}')")
     pg.goto(URL)
     pg.wait_for_function("window.__api !== undefined", timeout=10000)
     pg.wait_for_timeout(500)

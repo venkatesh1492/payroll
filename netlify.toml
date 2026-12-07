@@ -4,6 +4,11 @@
 
 [build.environment]
   NODE_VERSION = "20"
+  # Builds the version that signs in and stores data in Netlify Database (see netlify/functions/srv.mts).
+  VITE_BACKEND = "server"
+
+[functions]
+  node_bundler = "esbuild"
 
 [[headers]]
   for = "/*"

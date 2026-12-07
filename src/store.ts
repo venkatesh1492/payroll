@@ -3,13 +3,17 @@
  * stand-in used only when the page runs outside Claude (local testing).
  */
 import { ApiError } from "./errors";
+import { NeedSignIn, serverDb, srv, getToken } from "./serverdb";
+
+/** "server" when built for Netlify with the shared database (VITE_BACKEND=server). */
+export const SERVER_MODE = (import.meta as any).env?.VITE_BACKEND === "server";
 
 type Snap = { id: string; exists: boolean; data(): any };
 type DB = any;
 
 let db: DB | null = null;
 let userCap: any = null;
-export type Identity = { id: string; name: string; role: "ADMIN" | "HR" | "VIEW"; mock: boolean };
+export type Identity = { id: string; name: string; role: "ADMIN" | "HR" | "VIEW"; mock: boolean; server?: boolean; email?: string };
 let identity: Identity | null = null;
 let downloadsCap: any = null;
 
@@ -19,6 +23,13 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
 
 export async function connect(): Promise<Identity> {
   const c = (window as any).claude;
+  if (!c?.use && SERVER_MODE) {
+    if (!getToken()) throw new NeedSignIn("Sign in to continue.");
+    const r = await srv<{ user: { id: string; name: string; role: "ADMIN" | "HR"; email: string } }>("me");
+    db = serverDb();
+    identity = { id: r.user.id, name: r.user.name, role: r.user.role, mock: false, server: true, email: r.user.email };
+    return identity;
+  }
   if (!c?.use) {
     const { mockDb } = await import("./mockdb");
     db = mockDb();
@@ -46,10 +57,11 @@ export async function connect(): Promise<Identity> {
 
 export const me = () => identity!;
 export const isAdmin = () => identity?.role === "ADMIN";
-export function requireAdmin() { if (!isAdmin()) throw new ApiError(403, "Only an Admin (the owner or an Editor of this app) can do this."); }
+export function requireAdmin() { if (!isAdmin()) throw new ApiError(403, identity?.server ? "Only an Admin can do this." : "Only an Admin (the owner or an Editor of this app) can do this."); }
 export function requireWrite() { if (identity?.role === "VIEW") throw new ApiError(403, "Your access is view-only. Ask the owner to make you a Contributor."); }
 
 function mapErr(e: any): never {
+  if (e instanceof ApiError || e instanceof NeedSignIn) throw e;
   const code = e?.code;
   if (code === "invalid_argument") throw new ApiError(403, "This change was refused by the app's access rules. Admin-only actions need the owner or an Editor.");
   if (code === "quota_exceeded") throw new ApiError(507, "The payroll database is full. Export and archive old months, then delete them.");
@@ -91,8 +103,8 @@ export function newId() {
 }
 
 export async function saveFile(filename: string, data: Blob | ArrayBuffer | string) {
-  if (identity?.mock || !downloadsCap) {
-    if (!identity?.mock && !downloadsCap) throw new ApiError(503, "Downloads aren't available in this view. Open the app in Claude in a browser.");
+  if (identity?.mock || identity?.server || !downloadsCap) {
+    if (!identity?.mock && !identity?.server && !downloadsCap) throw new ApiError(503, "Downloads aren't available in this view. Open the app in Claude in a browser.");
     const blob = data instanceof Blob ? data : new Blob([data]);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -114,6 +126,10 @@ export async function saveFile(filename: string, data: Blob | ArrayBuffer | stri
 /** Names for user ids (audit log). Never stored; resolved at display time. */
 export async function profiles(ids: string[]): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
+  if (identity?.server) {
+    try { const r = await srv<{ names: Record<string, string> }>(`profiles?ids=${encodeURIComponent(ids.join(","))}`); ids.forEach((i) => { out[i] = r.names[i] || "Someone"; }); } catch { /* */ }
+    return out;
+  }
   if (identity?.mock) { ids.forEach((i) => { out[i] = i === "u-admin" ? "Admin" : i === "u-hr" ? "HR" : i; }); return out; }
   if (!userCap || !ids.length) return out;
   try {
@@ -125,3 +141,4 @@ export async function profiles(ids: string[]): Promise<Record<string, string>> {
 
 /** True when the app runs outside Claude and keeps its data in this browser. */
 export function isStandalone() { return !!identity?.mock; }
+export const isServer = () => !!identity?.server;

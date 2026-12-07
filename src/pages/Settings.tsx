@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, dmy, rs } from "../api";
 import { CATEGORY_LABEL, errText, Field, Modal, useApp, useLoad } from "../ui";
-import { isStandalone } from "../store";
+import { isStandalone, isServer, me } from "../store";
+import { srv } from "../serverdb";
 import { exportLocal, importLocal } from "../mockdb";
 
 type Def = { k: string; label: string; type?: "text" | "num" | "time" | "select" | "bool" | "days"; options?: [string, string][]; hint?: string };
@@ -40,7 +41,7 @@ export default function SettingsPage() {
   const [tab, setTab] = useState("company");
   if (error) return <div className="note err">{error}</div>;
   if (!data) return null;
-  const tabs = [...Object.entries(SECTIONS).map(([k, v]) => [k, v.title]), ["statutory", "Statutory rates"], ["components", "Pay components"], ["categories", "Categories"], ["holidays", "Holidays"], ["onboarding", "Onboarding checklist"], ["users", isStandalone() ? "Backup" : "Access"]];
+  const tabs = [...Object.entries(SECTIONS).map(([k, v]) => [k, v.title]), ["statutory", "Statutory rates"], ["components", "Pay components"], ["categories", "Categories"], ["holidays", "Holidays"], ["onboarding", "Onboarding checklist"], ["users", isStandalone() ? "Backup" : isServer() ? "Users and backup" : "Access"]];
   return (
     <>
       <div className="head"><div><h1>Settings</h1><p>Changes apply to months not yet finalised. Finalised months keep the figures they were calculated with.</p></div></div>
@@ -51,7 +52,7 @@ export default function SettingsPage() {
       {tab === "categories" && <Categories list={data.categories} reload={reload} />}
       {tab === "holidays" && <Holidays list={data.holidays} reload={reload} />}
       {tab === "onboarding" && <OnboardingTemplate list={data.settings.onboarding_template} reload={reload} />}
-      {tab === "users" && (isStandalone() ? <Backup /> : <Users />)}
+      {tab === "users" && (isStandalone() ? <Backup /> : isServer() ? <><ServerUsers /><ServerBackup /></> : <Users />)}
     </>
   );
 }
@@ -228,6 +229,127 @@ function Backup() {
       <p style={{ marginTop: 0 }}>This copy of the app keeps all payroll data in this browser on this computer. Nothing is sent to a server, and other computers can't see it.
         Clearing the browser's site data, or using another browser, starts empty.</p>
       <p>Download a backup after every payroll run, and keep it somewhere safe. It holds salaries, PAN and bank details.</p>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+        <button className="primary" onClick={download}>Download backup</button>
+        <label className="btn" style={{ cursor: busy ? "default" : "pointer" }}>
+          Restore from backup…
+          <input type="file" accept=".json,application/json" hidden disabled={busy} onChange={(e) => { restore(e.target.files?.[0]); e.target.value = ""; }} />
+        </label>
+      </div>
+    </fieldset>
+  );
+}
+
+type SUser = { id: string; email: string; name: string; role: "ADMIN" | "HR"; active: boolean; locked: boolean };
+
+function ServerUsers() {
+  const { toast, ask } = useApp();
+  const [users, setUsers] = useState<SUser[] | null>(null);
+  const [err, setErr] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [resetFor, setResetFor] = useState<SUser | null>(null);
+  const load = () => srv<{ users: SUser[] }>("users").then((r) => setUsers(r.users)).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, []);
+  const patch = async (u: SUser, body: any, done: string) => {
+    try { await srv(`users/${u.id}`, { method: "PATCH", body }); toast(done); load(); } catch (e: any) { toast(e.message, true); }
+  };
+  return (
+    <fieldset style={{ maxWidth: 900 }}><legend>Who can sign in</legend>
+      <p style={{ marginTop: 0 }}>Admins can do everything. HR can manage people, attendance, advances and monthly inputs, and run payroll, but can't change settings, salary revisions or finalised months, and can't see Aadhaar numbers.</p>
+      {err && <div className="note err">{err}</div>}
+      {users && <div className="tablewrap"><table>
+        <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th></th></tr></thead>
+        <tbody>{users.map((u) => (
+          <tr key={u.id}>
+            <td>{u.name}{u.id === me().id && <span className="muted"> (you)</span>}</td>
+            <td>{u.email}</td>
+            <td>
+              <select value={u.role} disabled={u.id === me().id} onChange={(e) => patch(u, { role: e.target.value }, "Role changed")}>
+                <option value="ADMIN">Admin</option><option value="HR">HR</option>
+              </select>
+            </td>
+            <td>{!u.active ? <span className="tag err">Access removed</span> : u.locked ? <span className="tag warn">Locked for 15 min</span> : <span className="tag ok">Active</span>}</td>
+            <td style={{ whiteSpace: "nowrap" }}>
+              <button onClick={() => setResetFor(u)}>Set password</button>{" "}
+              {u.id !== me().id && (u.active
+                ? <button className="danger" onClick={async () => { if (await ask(`Remove ${u.name}'s access? They are signed out at once.`, { confirmLabel: "Remove access" })) patch(u, { active: false }, "Access removed"); }}>Remove access</button>
+                : <button onClick={() => patch(u, { active: true }, "Access restored")}>Restore access</button>)}
+            </td>
+          </tr>))}
+        </tbody>
+      </table></div>}
+      <div style={{ marginTop: 12 }}><button className="primary" onClick={() => setAdding(true)}>Add user</button></div>
+      {adding && <AddUser onClose={() => setAdding(false)} onDone={() => { setAdding(false); load(); toast("User added"); }} />}
+      {resetFor && <SetPassword u={resetFor} onClose={() => setResetFor(null)} onDone={() => { setResetFor(null); toast("Password set. Share it with them privately."); }} />}
+    </fieldset>
+  );
+}
+
+function AddUser({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ name: "", email: "", role: "HR", password: "" });
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const set = (k: keyof typeof f) => (e: any) => setF({ ...f, [k]: e.target.value });
+  const save = async () => {
+    setBusy(true); setErr("");
+    try { await srv("users", { body: f }); onDone(); } catch (e: any) { setErr(e.message); setBusy(false); }
+  };
+  return (
+    <Modal title="Add user" sub="They sign in with this email and password. Share the password with them privately." onClose={onClose}>
+      <div className="grid">
+        <Field label="Name"><input value={f.name} onChange={set("name")} /></Field>
+        <Field label="Email"><input type="email" value={f.email} onChange={set("email")} /></Field>
+        <Field label="Role"><select value={f.role} onChange={set("role")}><option value="HR">HR</option><option value="ADMIN">Admin</option></select></Field>
+        <Field label="Password" hint="At least 10 characters."><input type="text" value={f.password} onChange={set("password")} autoComplete="off" /></Field>
+      </div>
+      {err && <div className="note err">{err}</div>}
+      <div className="actions"><button onClick={onClose}>Cancel</button><button className="primary" disabled={busy} onClick={save}>Add user</button></div>
+    </Modal>
+  );
+}
+
+function SetPassword({ u, onClose, onDone }: { u: SUser; onClose: () => void; onDone: () => void }) {
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState("");
+  const save = async () => {
+    try { await srv(`users/${u.id}`, { method: "PATCH", body: { password: pw } }); onDone(); } catch (e: any) { setErr(e.message); }
+  };
+  return (
+    <Modal title={`Set a new password for ${u.name}`} sub="They are signed out everywhere and use the new password next time." onClose={onClose}>
+      <Field label="New password" hint="At least 10 characters."><input type="text" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="off" /></Field>
+      {err && <div className="note err">{err}</div>}
+      <div className="actions"><button onClick={onClose}>Cancel</button><button className="primary" onClick={save}>Set password</button></div>
+    </Modal>
+  );
+}
+
+function ServerBackup() {
+  const { toast, ask } = useApp();
+  const [busy, setBusy] = useState(false);
+  const download = async () => {
+    try {
+      const data = await srv("export");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }));
+      a.download = `SVTVP_Payroll_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      toast("Backup downloaded");
+    } catch (e: any) { toast(e.message, true); }
+  };
+  const restore = async (file: File | undefined) => {
+    if (!file) return;
+    let parsed: any;
+    try { parsed = JSON.parse(await file.text()); } catch { toast("That file couldn't be read.", true); return; }
+    if (parsed?.app !== "SVTVP Payroll") { toast("This file is not an SVTVP Payroll backup.", true); return; }
+    if (!(await ask(`Replace all payroll data with the backup "${file.name}"? Everyone using the app sees the restored data, and anything entered since that backup is lost. Logins are not affected.`, { confirmLabel: "Restore backup" }))) return;
+    setBusy(true);
+    try { const r = await srv<{ restored: number }>("restore", { body: parsed }); toast(`Restored ${r.restored} records. Reloading…`); setTimeout(() => location.reload(), 900); }
+    catch (e: any) { toast(e.message, true); setBusy(false); }
+  };
+  return (
+    <fieldset style={{ maxWidth: 900, marginTop: 18 }}><legend>Backup and restore</legend>
+      <p style={{ marginTop: 0 }}>Payroll data is stored in the firm's Netlify database and shared by everyone who signs in. Download a backup after each payroll run and keep it somewhere safe: it holds salaries, PAN and bank details.</p>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
         <button className="primary" onClick={download}>Download backup</button>
         <label className="btn" style={{ cursor: busy ? "default" : "pointer" }}>

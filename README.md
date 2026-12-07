@@ -2,20 +2,27 @@
 
 Payroll for S V T V P & Associates LLP: employees, consultants (TDS deducted or Form 149) and CA/CMA articles; attendance, leave, advances, PF/ESI/PT under the Code on Wages, monthly runs with finalise/reopen, registers, payslips, bank file and audit log.
 
-## Where the data lives
+## How it runs on Netlify
 
-Hosted on its own (Netlify), the app keeps all data in the browser it is used in. Nothing is sent to a server.
-Use **Settings → Backup** to download a backup after every payroll run and to restore it on another computer.
+- **Sign-in:** everyone signs in with an email and password. Admins manage users in **Settings → Users and backup**.
+- **Data:** stored in Netlify Database (Postgres) through the server function `netlify/functions/srv.mts`, which also enforces roles:
+  HR can't change settings, salary revisions, probation decisions, opening balances or finalised months, and can't read Aadhaar numbers.
+- **Schema:** `netlify/database/migrations/`, applied by Netlify on each production deploy.
 
-## Deploy
+### First-time setup
 
-Netlify builds from this repository on every push to `main` (settings in `netlify.toml`: `npm ci && npm run build`, publish `dist`).
+1. In Netlify, open the project → **Project configuration → Environment variables** and add `PAYROLL_SETUP_CODE` with a long secret value of your choice.
+2. Open **Data & Storage → Database** and create the database if Netlify hasn't already.
+3. Trigger a deploy, open the site, and create the Admin account with the setup code.
+4. Restore the backup file from **Settings → Users and backup**, then add HR users.
+
+Deploy previews (pull requests) get a copy of the production data and a public link, so don't open pull requests on this repository unless you are happy with that.
 
 ## Develop
 
 ```
 npm ci
-npm run dev
+npm run dev        # browser-only version (data kept in the browser)
 ```
 
-`tests/e2e.py` runs an end-to-end check against a local build (`npm run build`, then serve `dist` on port 8765).
+`tests/e2e.py` runs an end-to-end check against a built copy. With `E2E_SERVER=<url>` it runs the same checks through the server version.
