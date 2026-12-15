@@ -3,5 +3,5 @@
     "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "strict": true, "noEmit": true,
     "skipLibCheck": true, "types": ["node"], "lib": ["ES2022", "DOM"]
   },
-  "include": ["functions"]
+  "include": ["functions", "../server", "../api"]
 }

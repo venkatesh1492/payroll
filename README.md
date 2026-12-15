@@ -2,6 +2,13 @@
 
 Payroll for S V T V P & Associates LLP: employees, consultants (TDS deducted or Form 149) and CA/CMA articles; attendance, leave, advances, PF/ESI/PT under the Code on Wages, monthly runs with finalise/reopen, registers, payslips, bank file and audit log.
 
+## Hosting on Vercel (current)
+
+- `vercel.json` builds the server version (`VITE_BACKEND=server`) and routes `/srv/*` to the function `api/srv.ts`.
+- Connect a Postgres database (Vercel Marketplace, e.g. Neon) so the project gets `DATABASE_URL`. Tables are created on first use.
+- Add the environment variable `PAYROLL_SETUP_CODE`, redeploy, open the site and create the Admin account.
+- The server logic lives in `server/core.ts` and is shared with the Netlify wrapper.
+
 ## How it runs on Netlify
 
 - **Sign-in:** everyone signs in with an email and password. Admins manage users in **Settings → Users and backup**.
