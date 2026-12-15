@@ -349,7 +349,7 @@ function ServerBackup() {
   };
   return (
     <fieldset style={{ maxWidth: 900, marginTop: 18 }}><legend>Backup and restore</legend>
-      <p style={{ marginTop: 0 }}>Payroll data is stored in the firm's Netlify database and shared by everyone who signs in. Download a backup after each payroll run and keep it somewhere safe: it holds salaries, PAN and bank details.</p>
+      <p style={{ marginTop: 0 }}>Payroll data is stored in the firm's online database and shared by everyone who signs in. Download a backup after each payroll run and keep it somewhere safe: it holds salaries, PAN and bank details.</p>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
         <button className="primary" onClick={download}>Download backup</button>
         <label className="btn" style={{ cursor: busy ? "default" : "pointer" }}>

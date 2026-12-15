@@ -30,8 +30,8 @@ export default function SignIn({ onDone }: { onDone: () => void }) {
         {state && (
           <>
             <h1>{setup ? "Create the Admin account" : "Sign in"}</h1>
-            {setup && !state.setup_enabled && <div className="note warn">Add a <b>PAYROLL_SETUP_CODE</b> environment variable in Netlify, redeploy, then come back here.</div>}
-            {setup && <p className="muted small" style={{ marginTop: 0 }}>This is the first sign-in. Enter the setup code you saved in Netlify, then choose your login. You can add HR users afterwards from Settings.</p>}
+            {setup && !state.setup_enabled && <div className="note warn">Add a <b>PAYROLL_SETUP_CODE</b> environment variable in the hosting settings, redeploy, then come back here.</div>}
+            {setup && <p className="muted small" style={{ marginTop: 0 }}>This is the first sign-in. Enter the setup code you saved in the hosting settings (PAYROLL_SETUP_CODE), then choose your login. You can add HR users afterwards from Settings.</p>}
             {setup && <label className="f"><span>Setup code</span><input type="password" value={f.code} onChange={set("code")} autoComplete="off" required /></label>}
             {setup && <label className="f"><span>Your name</span><input value={f.name} onChange={set("name")} autoComplete="name" required /></label>}
             <label className="f"><span>Email</span><input type="email" value={f.email} onChange={set("email")} autoComplete="username" required /></label>
