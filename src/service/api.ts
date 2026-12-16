@@ -10,6 +10,8 @@ import { delDoc, getDoc, isAdmin, list, me, newId, requireAdmin, requireWrite, s
 import { DEFAULT_CATEGORIES, DEFAULT_COMPONENTS, DEFAULT_SETTINGS, DEFAULT_STATUTORY } from "./defaults";
 import * as V from "./validators";
 import * as X from "./exports";
+import * as T from "../engine/tax";
+import * as C from "./compliance";
 
 const today = () => { const d = new Date(); return E.iso(d.getFullYear(), d.getMonth() + 1, d.getDate()); };
 const nowIso = () => new Date().toISOString();
@@ -39,8 +41,11 @@ async function loadStatutory(): Promise<(E.StatConfig & { id: string })[]> {
   const d = await getDoc("cfg/statutory");
   return ((d?.configs as any[]) || DEFAULT_STATUTORY).slice().sort((a, b) => (a.effective_from < b.effective_from ? -1 : 1));
 }
-async function loadComponents() { return ((await getDoc("cfg/components"))?.list as any[]) || DEFAULT_COMPONENTS; }
-async function loadCategories() { return ((await getDoc("cfg/categories"))?.list as any[]) || DEFAULT_CATEGORIES; }
+/** Stored lists win, but categories/components added in later versions are filled in from the defaults. */
+const withDefaults = (stored: any[] | undefined, defs: any[], key: string) =>
+  !stored ? defs : [...stored, ...defs.filter((d) => !stored.some((x) => x[key] === d[key]))];
+async function loadComponents() { return withDefaults((await getDoc("cfg/components"))?.list, DEFAULT_COMPONENTS, "code"); }
+async function loadCategories() { return withDefaults((await getDoc("cfg/categories"))?.list, DEFAULT_CATEGORIES, "category"); }
 async function loadHolidays(): Promise<Record<string, string>> { return (await getDoc("cfg/holidays"))?.days || {}; }
 
 function statOn(configs: E.StatConfig[], day: string) {
@@ -106,7 +111,7 @@ function missingFields(e: Emp) {
   if (!e.ifsc) m.push("IFSC");
   if (e.category === "EMPLOYEE" && (e.pf_member === null || e.pf_member === undefined)) m.push("PF membership");
   if (e.category === "EMPLOYEE" && !e.aadhaar_last4) m.push("Aadhaar");
-  if (e.category === "PROFESSIONAL" && (e.tds_rate === null || e.tds_rate === undefined)) m.push("TDS rate");
+  if ((e.category === "PROFESSIONAL" || e.category === "PARTNER") && (e.tds_rate === null || e.tds_rate === undefined)) m.push("TDS rate");
   return m;
 }
 function empOut(e: Emp, revs: any[] | undefined, prob: any, full = false) {
@@ -120,7 +125,8 @@ function empOut(e: Emp, revs: any[] | undefined, prob: any, full = false) {
     email: e.email || "", phone: e.phone || "", bank_name: e.bank_name || "", ifsc: e.ifsc || "", pan: e.pan || "",
     bank_account_masked: e.bank_account ? "XXXX" + e.bank_account.slice(-4) : "", aadhaar_masked: e.aadhaar_last4 ? "XXXX XXXX " + e.aadhaar_last4 : "",
     pf_member: e.pf_member ?? null, pf_on_full_wages: !!e.pf_on_full_wages, uan: e.uan || "", esi_ip: e.esi_ip || "",
-    tds_rate: e.tds_rate ?? null, tds_mode: e.tds_mode ?? (e.tds_rate ? "DEDUCT" : null), article_course: e.article_course || "", article_start: e.article_start || null,
+    tds_rate: e.tds_rate ?? null, tds_mode: e.tds_mode ?? (e.tds_rate ? "DEDUCT" : null), tax_regime: e.tax_regime || "NEW",
+    tax_decl: e.tax_decl || {}, ytd_opening: e.ytd_opening || null, eps_member: e.eps_member !== false, article_course: e.article_course || "", article_start: e.article_start || null,
     revisions: allRevisions(e, revs), onboarding: e.onboarding || [], probation_review: prob || null, joining_ctc: e.joining_ctc });
   return o;
 }
@@ -137,7 +143,9 @@ function cleanEmp(b: any, isAdminUser: boolean) {
   if (!b.emp_code) f.emp_code = "Enter a code.";
   if (!b.name) f.name = "Enter the name.";
   if (!b.doj) f.doj = "Enter the joining date.";
-  if (!["EMPLOYEE", "PROFESSIONAL", "ARTICLE"].includes(b.category)) f.category = "Choose a category.";
+  if (!["EMPLOYEE", "PROFESSIONAL", "PARTNER", "ARTICLE"].includes(b.category)) f.category = "Choose a category.";
+  if (b.category === "PARTNER" && b.tds_rate !== null && b.tds_rate !== undefined && b.tds_rate !== "" && ![10, 20].includes(Number(b.tds_rate)))
+    f.tds_rate = "Partner payments: 10%, or 20% if the partner has no PAN.";
   for (const [k, fn] of [["pan", V.checkPan], ["ifsc", V.checkIfsc], ["uan", V.checkUan], ["esi_ip", V.checkEsi]] as const) {
     const m = fn(String(b[k] || "")); if (m) f[k] = m;
   }
@@ -149,7 +157,7 @@ function cleanEmp(b: any, isAdminUser: boolean) {
   if (b.dol && b.dol < b.doj) f.dol = "Leaving date cannot be before joining date.";
   if (b.tds_rate !== null && b.tds_rate !== undefined && b.tds_rate !== "" && ![0, 2, 10, 20].includes(Number(b.tds_rate))) f.tds_rate = "TDS rate must be 0 (not liable), 2, 10 or 20.";
   if (b.tds_mode && !["DEDUCT", "FORM149"].includes(b.tds_mode)) f.tds_mode = "Choose whether TDS is deducted.";
-  if (b.category === "PROFESSIONAL" && b.tds_mode === "FORM149") {
+  if ((b.category === "PROFESSIONAL" || b.category === "PARTNER") && b.tds_mode === "FORM149") {
     if (Number(b.tds_rate) === 20) f.tds_mode = "Form 149 needs the payee's PAN and return; not available at the no-PAN rate.";
     else if (!b.pan) f.tds_mode = "Enter the payee's PAN: Form 149 cannot be filed without it.";
   }
@@ -157,13 +165,15 @@ function cleanEmp(b: any, isAdminUser: boolean) {
   if (Object.keys(f).length) throw fieldsErr(f);
 }
 const EMP_FIELDS = ["emp_code", "name", "category", "doj", "dol", "department", "designation", "email", "phone", "bank_name", "ifsc", "pan",
-  "pf_member", "pf_on_full_wages", "uan", "esi_ip", "tds_rate", "tds_mode", "article_course", "article_start"];
+  "pf_member", "pf_on_full_wages", "uan", "esi_ip", "tds_rate", "tds_mode", "article_course", "article_start", "tax_regime", "eps_member"];
 function applyEmp(e: any, b: any) {
   for (const f of EMP_FIELDS) e[f] = b[f] === undefined ? null : b[f];
   if (e.dol === "") e.dol = null;
   if (e.article_start === "") e.article_start = null;
   if (e.category !== "EMPLOYEE") { e.pf_member = null; e.pf_on_full_wages = false; }
-  if (e.category !== "PROFESSIONAL") e.tds_rate = null;
+  if (e.category !== "PROFESSIONAL" && e.category !== "PARTNER") e.tds_rate = null;
+  e.tax_regime = e.tax_regime === "OLD" ? "OLD" : "NEW";
+  e.eps_member = e.eps_member !== false;
   if (e.tds_rate === "") e.tds_rate = null;
   if (e.tds_rate !== null) e.tds_rate = Number(e.tds_rate);
   e.tds_mode = e.tds_rate ? (e.tds_mode === "FORM149" ? "FORM149" : "DEDUCT") : null;
@@ -228,14 +238,15 @@ function buildInput(ctx: Ctx, e: Emp, inputs: any): E.MonthInput {
     id, code: e.emp_code, name: e.name, category: e.category, doj: e.doj, dol: e.dol || null, monthly_ctc: ctc,
     probation_end: e.category === "EMPLOYEE" ? e.probation_end || null : null, probation_decided: !!prob,
     pf_member: e.pf_member ?? null, pf_on_full_wages: !!e.pf_on_full_wages, tds_rate: e.tds_rate ?? null, tds_mode: e.tds_mode ?? null,
-    has_pan: !!e.pan || e.category === "ARTICLE" || (e.category === "PROFESSIONAL" && Number(e.tds_rate) === 20),
+    has_pan: !!e.pan || e.category === "ARTICLE" || ((e.category === "PROFESSIONAL" || e.category === "PARTNER") && Number(e.tds_rate) === 20),
     has_bank: !!(e.bank_account && e.ifsc), esi_wage_reference: esiRef,
   };
   const a = ctx.att.find((x: any) => x.emp_id === id);
   const days: E.DayRecord[] = a ? Object.entries(a.days || {}).map(([dd, r]: any) => ({ day: `${mkey(ctx.ms)}-${dd}`, in_time: r.i || null, out_time: r.o || null, status: r.s || null })) : [];
   const v = inputs?.[id] || {};
   const variables: E.VariableInput = { incentive: v.incentive ?? null, conveyance_actual: v.conveyance_actual ?? null, arrears: v.arrears ?? null,
-    arrears_pf: v.arrears_pf ?? null, arrears_esi: v.arrears_esi ?? null, arrears_pt: v.arrears_pt ?? null, advance_override: v.advance_override ?? null };
+    arrears_pf: v.arrears_pf ?? null, arrears_esi: v.arrears_esi ?? null, arrears_pt: v.arrears_pt ?? null, advance_override: v.advance_override ?? null,
+    arrears_pf_base: v.arrears_pf_base ?? null };
   const rec = advanceBalances(ctx, mkey(ctx.ms));
   const advances = ctx.advs.filter((x: any) => x.employee_id === id && x.recovery_start <= ctx.ms)
     .sort((p: any, q: any) => (p.given_on + p._id < q.given_on + q._id ? -1 : 1))
@@ -272,10 +283,77 @@ function buildInput(ctx: Ctx, e: Emp, inputs: any): E.MonthInput {
     leave, comp_opening_minutes: comp, pt, differential, variable_flags: ctx.vflags };
 }
 
+// ------------------------------------------------------------------ tax (salary TDS and threshold TDS)
+const TAXABLE_EXCLUDE = ["CONVEYANCE_ACTUAL"]; // reimbursement at actuals, not salary
+function ytdOpening(e: Emp, fy: string) { const o = e.ytd_opening; return o && o.fy === fy ? o : { gross: 0, tds: 0, pt: 0, basic_da: 0, hra: 0 }; }
+function fyMonthsLeft(e: Emp, ms: string) {
+  const end = e.dol && e.dol < E.fyEnd(ms) ? e.dol : E.fyEnd(ms);
+  return Math.max(1, E.monthsInclusive(ms, end));
+}
+/** Salary for the tax year: finalised months + this month + the rest of the year at the current structure. */
+function salaryYear(ctx: Ctx, e: Emp, line: any) {
+  const fy = E.fyStart(ctx.ms), op = ytdOpening(e, fy);
+  const before = ctx.flFy.filter((l: any) => l.employee_id === e._id && l.month < mkey(ctx.ms));
+  const sumB = (f: (l: any) => number) => before.reduce((a: number, l: any) => a + f(l), 0);
+  const taxableGross = (l: any) => Number(l.gross_pay) - Number(l.conveyance_actual || 0);
+  const bda = (x: any) => Number(x?.BASIC || 0) + Number(x?.DA || 0);
+  const left = fyMonthsLeft(e, ctx.ms) - 1; // months after this one
+  const cfg = ctx.segments[ctx.segments.length - 1][2];
+  const ptMonthly = cfg ? E.ptForHalfYear(line.full_gross * 6, cfg.pt_slabs) / 6 : 0;
+  return {
+    y: {
+      gross: Number(op.gross || 0) + sumB(taxableGross) + taxableGross(line) + left * line.full_gross,
+      basic_da: Number(op.basic_da || 0) + sumB((l) => bda(l.earned)) + bda(line.earned) + left * bda(line.structure),
+      hra: Number(op.hra || 0) + sumB((l) => Number(l.earned?.HRA || 0)) + Number(line.earned.HRA || 0) + left * Number(line.structure.HRA || 0),
+      pt: Number(op.pt || 0) + sumB((l) => Number(l.pt)) + line.pt + r0(left * ptMonthly),
+      months_in_year: 12,
+    } as T.SalaryYear,
+    tdsBefore: Number(op.tds || 0) + sumB((l) => Number(l.tds)),
+    monthsLeft: left + 1,
+    hasOpening: !!e.ytd_opening && e.ytd_opening.fy === fy,
+  };
+}
+const r0 = E.r0;
+function setTds(line: any, tds: number) {
+  const diff = tds - line.tds;
+  line.tds = tds; line.total_deductions += diff; line.net_pay -= diff;
+  if (line.net_pay < 0) (line.errors.net_pay ||= []).push("Net pay is negative after TDS - check inputs or reduce the advance recovery.");
+}
+function applyTaxes(ctx: Ctx, e: Emp, line: any) {
+  const tax = ctx.settings.tax, fy = E.fyStart(ctx.ms);
+  const goLive = ctx.flFy.some((l: any) => l.employee_id === e._id && l.month < mkey(ctx.ms)) || ctx.ms === fy || e.doj >= fy && e.doj >= ctx.ms;
+  if (e.category === "EMPLOYEE" && tax.salary_tds) {
+    const sy = salaryYear(ctx, e, line);
+    const decl = { ...(e.tax_decl || {}), metro: e.tax_decl?.metro !== false };
+    const regime = e.tax_regime === "OLD" ? "OLD" : "NEW";
+    const res = T.computeTax(regime, sy.y, decl, tax);
+    const other = T.computeTax(regime === "NEW" ? "OLD" : "NEW", sy.y, decl, tax);
+    const due = T.monthlyTds(res.total_tax, sy.tdsBefore + Number(decl.prev_employer_tds || 0), sy.monthsLeft);
+    setTds(line, due);
+    line.salary_tax = { regime, projected_gross: sy.y.gross, taxable: res.taxable, annual_tax: res.total_tax, tds_before: sy.tdsBefore,
+      months_left: sy.monthsLeft, other_regime_tax: other.total_tax };
+    if (!goLive && !sy.hasOpening && sy.y.gross > tax.new.rebate_limit) line.warnings.push("Salary paid earlier this tax year (before the app) is not recorded: TDS may be understated. Add opening figures on the Salary TDS page.");
+    if (other.total_tax < res.total_tax) line.warnings.push(`The ${regime === "NEW" ? "old" : "new"} regime would cost Rs ${(res.total_tax - other.total_tax).toLocaleString("en-IN")} less tax this year on current declarations.`);
+  }
+  if ((e.category === "PROFESSIONAL" || e.category === "PARTNER") && e.tds_rate) {
+    const threshold = Number(tax.thresholds?.[e.category] ?? 0);
+    const op = ytdOpening(e, fy);
+    const before = ctx.flFy.filter((l: any) => l.employee_id === e._id && l.month < mkey(ctx.ms));
+    const paidBefore = Number(op.gross || 0) + before.reduce((a: number, l: any) => a + Number(l.gross_pay), 0);
+    const tdsBefore = Number(op.tds || 0) + before.reduce((a: number, l: any) => a + Number(l.tds) + Number(l.tds_not_deducted || 0), 0);
+    const amt = T.thresholdTds(Number(e.tds_rate), threshold, paidBefore, tdsBefore, line.gross_pay);
+    if (e.tds_mode === "FORM149") { line.tds_not_deducted = amt; setTds(line, 0); }
+    else { line.tds_not_deducted = 0; setTds(line, amt); }
+    line.tds_info = { section: e.category === "PARTNER" ? "393(3)" : "393(1)", rate: Number(e.tds_rate), threshold, paid_before: paidBefore };
+    if (!goLive && !(e.ytd_opening && e.ytd_opening.fy === fy)) line.warnings.push("Amounts paid earlier this tax year (before the app) are not recorded: the TDS threshold check may be wrong. Add opening figures on the person's page.");
+  }
+}
+
 function computeAll(ctx: Ctx, run: any) {
   const blockOnb = !!ctx.settings.payroll.block_on_incomplete_onboarding;
   return ctx.emps.filter((e) => inService(e, ctx.ms, ctx.me)).map((e) => {
     const line = E.computeMonth(buildInput(ctx, e, run.inputs || {}));
+    applyTaxes(ctx, e, line);
     const pending = (e.onboarding || []).filter((o: any) => !o.done).map((o: any) => o.label);
     if (pending.length) {
       const msg = `Onboarding incomplete: ${pending.join(", ")}`;
@@ -472,6 +550,121 @@ async function importCsv(file: File) {
   }
   await audit("import", "attendance", null, { file: file.name, created, updated });
   return { created, updated, mode: punch ? "punch-log" : "daily" };
+}
+
+// ------------------------------------------------------------------ helpers for exits and arrears
+/** The month being worked on: the open (draft) run, else the month after the last finalised one, else this month. */
+async function currentWorkMonth() {
+  const [runs, fin] = await Promise.all([runsAll(), finals()]);
+  const open = Object.keys(runs).filter((x) => !fin[x]).sort();
+  if (open.length) return open[0];
+  const f = Object.keys(fin).sort();
+  return f.length ? mkey(E.addMonths(f[f.length - 1] + "-01", 1)) : mkey(today());
+}
+function serviceLength(from: string, to: string) {
+  const A = E.parse(from), B = E.parse(E.addDays(to, 1));
+  let y = B.y - A.y, mo = B.m - A.m, d = B.d - A.d;
+  if (d < 0) { mo -= 1; d += E.daysInMonth(E.iso(B.y, B.m === 1 ? 12 : B.m - 1, 1)); }
+  if (mo < 0) { y -= 1; mo += 12; }
+  return { years: y, months: mo, days: d, total_days: Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1 };
+}
+const REASONS: Record<string, string> = { RESIGNATION: "Resignation", TERMINATION: "Termination / removal", RETIREMENT: "Superannuation / retirement",
+  DEATH: "Death", DISABLEMENT: "Disablement due to accident or disease", FIXED_TERM_END: "End of fixed-term contract", RETRENCHMENT: "Retrenchment" };
+
+async function fnfCompute(b: any) {
+  const e = await getEmp(b.employee_id);
+  const last = String(b.last_day || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(last)) throw fieldsErr({ last_day: "Enter the last working day." });
+  if (last < e.doj) throw fieldsErr({ last_day: "Last working day is before the joining date." });
+  if (!REASONS[b.reason]) throw fieldsErr({ reason: "Choose the reason for leaving." });
+  const [settings, statutory, comps, revs, advs, fin] = await Promise.all([loadSettings(), loadStatutory(), loadComponents(), revisionsMap(), list("adv"), finals()]);
+  const X_ = settings.exit;
+  const ctc = ctcOn(e, revs[e._id], last) ?? Number(e.joining_ctc);
+  const st = E.computeStructure(ctc, structureRules(settings, comps), statOn(statutory, last),
+    { category: e.category, pf_applicable: !!e.pf_member, pf_full: !!e.pf_on_full_wages, esi_possible: true });
+  const gross = st.gross, wages = st.code_wages; // wages as the Codes define them (s.2(88) CoSS / s.2(y) CoW)
+  const svc = serviceLength(e.doj, last);
+  const items: { label: string; basis: string; amount: number }[] = [];
+  const notes: string[] = [];
+  // gratuity
+  const statCase = ["DEATH", "DISABLEMENT"].includes(b.reason);
+  const ft = b.reason === "FIXED_TERM_END";
+  let eligible = statCase || svc.years >= num(X_.gratuity_min_years, 5) || (ft && svc.years >= 1);
+  let via240 = false;
+  if (!eligible && X_.four_years_240_days && svc.years === num(X_.gratuity_min_years, 5) - 1) {
+    const fifthStart = E.addMonths(e.doj, 12 * svc.years);
+    const daysInFifth = Math.round((Date.parse(last) - Date.parse(fifthStart)) / 86400000) + 1;
+    if (daysInFifth >= 240) { eligible = true; via240 = true; }
+  }
+  if (e.category !== "EMPLOYEE") eligible = false;
+  let grat = 0;
+  if (eligible) {
+    const yrs = ft && svc.years < num(X_.gratuity_min_years, 5) ? svc.years + svc.months / 12 + svc.days / 365 : svc.years + (svc.months * 30 + svc.days > 182 ? 1 : 0);
+    grat = Math.min(r0((wages * num(X_.gratuity_days, 15) * yrs) / num(X_.gratuity_month_days, 26)), num(X_.gratuity_ceiling, 2000000));
+    items.push({ label: "Gratuity", basis: `Last drawn wages Rs ${X.inr(wages)} x ${X_.gratuity_days}/${X_.gratuity_month_days} x ${ft ? yrs.toFixed(2) + " years (pro rata, fixed term)" : yrs + " years"}${via240 ? " (4 years + 240 days counted as continuous service)" : ""}`, amount: grat });
+    notes.push("Gratuity: pay within 30 days of it becoming payable (Code on Social Security, 2020). Exempt from tax up to Rs 20 lakh.");
+  } else if (e.category === "EMPLOYEE") notes.push(`No gratuity: ${svc.years} year(s) ${svc.months} month(s) of service is below the ${X_.gratuity_min_years}-year requirement.`);
+  // leave encashment
+  const leaveDays = Math.max(0, num(b.leave_days));
+  if (leaveDays) items.push({ label: "Leave encashment", basis: `${leaveDays} day(s) x monthly gross Rs ${X.inr(gross)} / ${settings.leave.encash_divisor}`, amount: r0((gross * leaveDays) / num(settings.leave.encash_divisor, 30)) });
+  // statutory bonus (pro rata for the accounting year)
+  if (b.bonus_mode === "STATUTORY" && e.category === "EMPLOYEE") {
+    const fy = E.fyStart(last), start = e.doj > fy ? e.doj : fy;
+    const monthsWorked = E.monthsInclusive(start, last);
+    if (wages <= num(X_.bonus_eligibility_wages, 21000)) {
+      const base = Math.max(num(X_.bonus_calc_ceiling, 7000), num(b.min_wage)) ;
+      const calcOn = Math.min(wages, base);
+      items.push({ label: "Statutory bonus (pro rata)", basis: `${X_.bonus_pct}% x Rs ${X.inr(calcOn)} x ${monthsWorked} month(s) this accounting year`, amount: r0((calcOn * num(X_.bonus_pct, 8.33) * monthsWorked) / 100) });
+    } else notes.push(`No statutory bonus: wages Rs ${X.inr(wages)} exceed the Rs ${X.inr(X_.bonus_eligibility_wages)} eligibility ceiling (Code on Wages, 2019).`);
+  } else if (num(b.bonus_amount)) items.push({ label: "Bonus / incentive due", basis: "As entered", amount: r0(num(b.bonus_amount)) });
+  if (num(b.other_payable)) items.push({ label: b.other_payable_label || "Other amounts payable", basis: "As entered", amount: r0(num(b.other_payable)) });
+  // recoveries
+  const short = Math.max(0, num(b.notice_shortfall_days));
+  if (short && !b.waive_notice) items.push({ label: "Less: notice pay recovery", basis: `${short} day(s) not served x monthly gross Rs ${X.inr(gross)} / ${X_.notice_divisor}`, amount: -r0((gross * short) / num(X_.notice_divisor, 30)) });
+  const rec = advanceBalances({ advs, fin });
+  const outstanding = advs.filter((x: any) => x.employee_id === e._id).reduce((a: number, x: any) => a + Math.max(0, Number(x.amount) - (rec[x._id] || 0)), 0);
+  if (outstanding > 0) items.push({ label: "Less: advance / loan outstanding", basis: "Balance after finalised recoveries", amount: -r0(outstanding) });
+  if (num(b.other_recovery)) items.push({ label: "Less: " + (b.other_recovery_label || "other recovery"), basis: "As entered", amount: -r0(num(b.other_recovery)) });
+  notes.push("Salary for the final month is paid through that month's payroll run (the leaving date is set on the employee record).");
+  notes.push("Final wages: pay within two working days of the employee leaving (Code on Wages, 2019, s.17(2)).");
+  if (leaveDays) notes.push("Leave encashment on leaving is exempt from tax up to the notified limit (Rs 25 lakh for non-government employees); TDS on any taxable part goes through salary TDS.");
+  return { employee_id: e._id, emp_code: e.emp_code, name: e.name, doj: e.doj, last_day: last, reason: b.reason, reason_label: REASONS[b.reason],
+    service: svc, monthly_gross: gross, wages, items, net: items.reduce((a, i) => a + i.amount, 0), notes, inputs: b };
+}
+
+async function arrearsCompute(b: any) {
+  const e = await getEmp(b.employee_id);
+  const eff = String(b.effective_from || "");
+  if (!/^\d{4}-\d{2}-01$/.test(eff)) throw fieldsErr({ effective_from: "Arrears are worked out by month: the revision must start on the 1st." });
+  const newCtc = num(b.monthly_ctc);
+  if (!(newCtc > 0)) throw fieldsErr({ monthly_ctc: "Enter the revised monthly CTC." });
+  const fin = Object.keys(await finals()).sort();
+  const months = fin.filter((x) => x >= mkey(eff));
+  if (!months.length) throw err(422, "No finalised month falls after this date. Use a normal salary revision instead.");
+  const pay_month = await currentWorkMonth();
+  const [settings, statutory, comps] = await Promise.all([loadSettings(), loadStatutory(), loadComponents()]);
+  const rules = structureRules(settings, comps);
+  const out: any[] = [];
+  let total = 0, pfBase = 0;
+  for (const mo of months) {
+    const l = await getDoc(`flines/${lineId(mo, e._id)}`);
+    if (!l) continue;
+    const day = E.monthEnd(mo + "-01");
+    const cfg = statOn(statutory, day);
+    const opts = { category: e.category, pf_applicable: !!e.pf_member, pf_full: !!e.pf_on_full_wages, esi_possible: true };
+    const ns = E.computeStructure(newCtc, rules, cfg, opts), os = E.computeStructure(Number(l.monthly_ctc), rules, cfg, opts);
+    const f = Number(l.paid_days) / Number(l.calendar_days);
+    const dGross = r0((ns.gross - os.gross) * f);
+    const ceil = Number(cfg.pf_wage_ceiling);
+    const nPf = e.pf_member ? (e.pf_on_full_wages ? ns.code_wages * f : Math.min(ns.code_wages * f, ceil)) : 0;
+    const dPf = Math.max(0, r0(nPf - Number(l.pf_wages)));
+    out.push({ month: mo, old_ctc: Number(l.monthly_ctc), paid_days: Number(l.paid_days), calendar_days: Number(l.calendar_days), gross_diff: dGross, pf_wages_diff: dPf });
+    total += dGross; pfBase += dPf;
+  }
+  const lastLine = await getDoc(`flines/${lineId(months[months.length - 1], e._id)}`);
+  return { employee_id: e._id, emp_code: e.emp_code, name: e.name, effective_from: eff, new_ctc: newCtc, months: out, total: r0(total), pf_base: r0(pfBase),
+    esi_applies: Number(lastLine?.esi_wages || 0) > 0, pay_month,
+    note: "Arrears are paid with the next payroll. PF applies to the wage part of the arrears (within each month's ceiling); ESI applies if the employee is covered in the month of payment; the arrears count towards professional tax and salary TDS in the month paid. Relief for arrears (Form 39, earlier Form 10E) is claimed by the employee." };
 }
 
 // ------------------------------------------------------------------ router
@@ -889,6 +1082,243 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     await saveFile(`Form149_Working_FY${E.fyLabel(fy)}.xlsx`, await X.excelForm149(E.fyLabel(fy), fl, settings.company));
     await audit("export", "report", fy, { kind: "form149.xlsx" });
     return "";
+  }
+
+  // ================================================================== tax
+  if ((m = R(/^\/employees\/([^/]+)\/tax$/)) && method === "PUT") {
+    requireWrite();
+    const id = m[1];
+    await getEmp(id);
+    const nums = (o: any, keys: string[]) => Object.fromEntries(keys.map((k) => [k, Math.max(0, num(o?.[k]))]));
+    const decl = { ...nums(b.tax_decl, ["rent_paid_annual", "c80", "d80", "home_loan_interest", "other_deductions", "prev_employer_income", "prev_employer_tds"]),
+      metro: b.tax_decl?.metro !== false };
+    const op = b.ytd_opening && b.ytd_opening.fy ? { fy: E.fyStart(b.ytd_opening.fy), ...nums(b.ytd_opening, ["gross", "tds", "pt", "basic_da", "hra"]) } : null;
+    const regime = b.tax_regime === "OLD" ? "OLD" : "NEW";
+    await updateDoc(`emp/${id}`, { tax_regime: regime, tax_decl: decl, ytd_opening: op });
+    await audit("update", "employee_tax", id, { regime, decl, ytd_opening: op });
+    return { ok: true };
+  }
+  if (p === "/api/tax/comparison") {
+    const month = q.get("month") || (await currentWorkMonth());
+    const ctx = await monthContext(month + "-01");
+    const run = (await getDoc(`runs/${month}`)) || { inputs: {} };
+    const rows = computeAll(ctx, run).filter((x) => x.e.category === "EMPLOYEE").map(({ e, line: ln }) => { const line = ln as any; return {
+      employee_id: e._id, emp_code: e.emp_code, name: e.name, regime: line.salary_tax?.regime || "NEW",
+      projected_gross: line.salary_tax?.projected_gross || 0, chosen_tax: line.salary_tax?.annual_tax || 0, other_tax: line.salary_tax?.other_regime_tax || 0,
+      tds_this_month: line.tds, tds_before: line.salary_tax?.tds_before || 0, months_left: line.salary_tax?.months_left || 0,
+      has_opening: !!(e.ytd_opening && e.ytd_opening.fy === E.fyStart(month + "-01")) }; });
+    return { month, rows, note: ctx.settings.tax.source_note };
+  }
+  if (p === "/api/reports/tax-computation.pdf") {
+    const id = q.get("employee_id") || "";
+    const e = await getEmp(id);
+    if (e.category !== "EMPLOYEE") throw err(422, "Tax computation is for employees on salary.");
+    const month = q.get("month") || (await currentWorkMonth());
+    const ctx = await monthContext(month + "-01");
+    const run = (await getDoc(`runs/${month}`)) || { inputs: {} };
+    const pair = computeAll(ctx, run).find((x) => x.e._id === id);
+    if (!pair) throw err(422, "This employee is not in service in " + monLabel(month + "-01") + ".");
+    const sy = salaryYear(ctx, e, pair.line);
+    const decl = { ...(e.tax_decl || {}), metro: e.tax_decl?.metro !== false };
+    const chosen = T.computeTax(e.tax_regime === "OLD" ? "OLD" : "NEW", sy.y, decl, ctx.settings.tax);
+    const other = T.computeTax(e.tax_regime === "OLD" ? "NEW" : "OLD", sy.y, decl, ctx.settings.tax);
+    const fy = E.fyStart(month + "-01");
+    const months = ctx.flFy.filter((l: any) => l.employee_id === id).sort((a: any, c: any) => (a.month < c.month ? -1 : 1))
+      .map((l: any) => ({ month: l.month, gross: Number(l.gross_pay) - Number(l.conveyance_actual || 0), tds: Number(l.tds), pt: Number(l.pt) }));
+    months.push({ month, gross: pair.line.gross_pay - pair.line.conveyance_actual, tds: pair.line.tds, pt: pair.line.pt });
+    const op = ytdOpening(e, fy);
+    const note = `Figures to ${monLabel(month + "-01")} are actual${Number(op.gross) ? ` (with Rs ${X.inr(op.gross)} paid before the app)` : ""}; the remaining ${sy.monthsLeft - 1} month(s) are projected at the current salary.`;
+    await saveFile(`Tax_Computation_${e.emp_code}_${E.fyLabel(fy)}.pdf`, await C.taxComputationPdf(ctx.settings.company, e, E.fyLabel(fy), months, note, chosen, other));
+    await audit("export", "report", id, { kind: "tax-computation.pdf" });
+    return "";
+  }
+
+  // ================================================================== statutory files for a finalised month
+  if ((m = R(/^\/payroll\/runs\/([^/]+)\/(ecr\.txt|esic\.xlsx|vouchers\.pdf)$/))) {
+    requireAdmin();
+    const mon = m[1], kind = m[2];
+    if (!(await getDoc(`final/${mon}`))) throw err(409, "Statutory files are made from finalised months. Finalise " + monLabel(mon + "-01") + " first.");
+    const [lines, emps, settings, cats] = await Promise.all([list("flines", [["month", "==", mon]]), employees(), loadSettings(), loadCategories()]);
+    const byId = Object.fromEntries(emps.map((e) => [e._id, e]));
+    if (kind === "ecr.txt") {
+      const pf = settings.pf || {};
+      const res = C.ecrText(lines, byId, { eps_wage_ceiling: num(pf.eps_wage_ceiling, 15000), edli_wage_ceiling: num(pf.edli_wage_ceiling, 15000), eps_rate: 8.33 });
+      if (res.problems.length) throw new ApiError(422, "Fix these before making the ECR file:", undefined, res.problems);
+      if (!res.rows.length) throw err(404, "No PF members were paid in this month.");
+      await saveFile(`PF_ECR_${mon}.txt`, new Blob([res.text], { type: "text/plain" }));
+    } else if (kind === "esic.xlsx") {
+      const res = await C.esicSheet(mon, lines, byId);
+      if (res.problems.length) throw new ApiError(422, "Fix these before making the ESIC file:", undefined, res.problems);
+      if (!res.count) throw err(404, "No employee was covered by ESI in this month.");
+      await saveFile(`ESIC_Contribution_${mon}.xlsx`, res.blob);
+    } else {
+      await saveFile(`Fee_and_Remuneration_Vouchers_${mon}.pdf`, await C.vouchersPdf(mon, lines, settings.company, catRules(cats)));
+    }
+    await audit("export", "payroll_run", mon, { kind });
+    return "";
+  }
+  if (p === "/api/reports/registers.xlsx") {
+    requireAdmin();
+    const fin = Object.keys(await finals()).sort();
+    if (!fin.length) throw err(404, "Registers are built from finalised months; none yet.");
+    const from = q.get("from") || fin[0], to = q.get("to") || fin[fin.length - 1];
+    const months = fin.filter((x) => x >= from && x <= to);
+    if (!months.length) throw err(404, "No finalised month in that range.");
+    const [settings, holidays] = await Promise.all([loadSettings(), loadHolidays()]);
+    const linesBy: Record<string, any[]> = {}, attBy: Record<string, any[]> = {};
+    for (const mo of months) {
+      linesBy[mo] = (await list("flines", [["month", "==", mo]])).sort((a: any, c: any) => (a.emp_code < c.emp_code ? -1 : 1));
+      attBy[mo] = await list("att", [["month", "==", mo]]);
+    }
+    await saveFile(`Registers_${from}_to_${to}.xlsx`, await C.registersBook(months, linesBy, attBy, settings.company, holidays, attendanceRules(settings).weekly_offs));
+    await audit("export", "report", `${from}..${to}`, { kind: "registers.xlsx" });
+    return "";
+  }
+
+  // ================================================================== pre-run checks and month-on-month comparison
+  if ((m = R(/^\/payroll\/runs\/([^/]+)\/checks$/))) {
+    const mon = m[1];
+    const det = await runDetail(mon);
+    const prev = await list("flines", [["month", "==", mkey(E.addMonths(mon + "-01", -1))]]);
+    const emps = Object.fromEntries((await employees()).map((e) => [e._id, e]));
+    const checks: { level: "error" | "warn" | "info"; who: string; msg: string }[] = [];
+    const diff: any[] = [];
+    for (const r of det.rows) {
+      const l = r.line, e = emps[r.employee_id] || {}, pl = prev.find((x: any) => x.employee_id === r.employee_id);
+      const who = `${r.name} (${r.emp_code})`;
+      if (l.net_pay <= 0) checks.push({ level: "error", who, msg: "Net pay is zero or negative." });
+      if (!e.bank_account || !e.ifsc) checks.push({ level: "error", who, msg: "Bank account or IFSC missing - cannot be paid by bank transfer." });
+      if (l.pf_employee > 0 && !/^\d{12}$/.test(e.uan || "")) checks.push({ level: "warn", who, msg: "PF is deducted but the UAN is missing: the ECR file cannot include this person." });
+      if (l.esi_employee > 0 && !/^\d{10}$/.test(e.esi_ip || "")) checks.push({ level: "warn", who, msg: "ESI is deducted but the ESI IP number is missing." });
+      if (Number(l.lop_days) >= 5) checks.push({ level: "warn", who, msg: `${Number(l.lop_days).toFixed(1)} loss-of-pay days. Check attendance before finalising.` });
+      if (!pl) { if (e.doj < mon + "-01") checks.push({ level: "info", who, msg: "Not paid last month in this app (first month, or opening data)." }); else checks.push({ level: "info", who, msg: "Joined this month." }); }
+      else {
+        const ch = pl.net_pay ? (l.net_pay - pl.net_pay) / pl.net_pay : 0;
+        if (Math.abs(ch) >= 0.2) checks.push({ level: "warn", who, msg: `Net pay ${ch > 0 ? "up" : "down"} ${Math.round(Math.abs(ch) * 100)}% on last month (Rs ${X.inr(pl.net_pay)} to Rs ${X.inr(l.net_pay)}).` });
+        if (l.tds - pl.tds >= 1000) checks.push({ level: "info", who, msg: `TDS up by Rs ${X.inr(l.tds - pl.tds)}.` });
+      }
+      diff.push({ emp_code: r.emp_code, name: r.name, prev_gross: pl?.gross_pay ?? null, gross: l.gross_pay, prev_net: pl?.net_pay ?? null, net: l.net_pay,
+        prev_deductions: pl?.total_deductions ?? null, deductions: l.total_deductions });
+    }
+    for (const pl of prev) if (!det.rows.some((r: any) => r.employee_id === pl.employee_id)) {
+      checks.push({ level: "info", who: `${pl.name} (${pl.emp_code})`, msg: "Paid last month but not this month (left or no longer in service)." });
+      diff.push({ emp_code: pl.emp_code, name: pl.name, prev_gross: pl.gross_pay, gross: null, prev_net: pl.net_pay, net: null, prev_deductions: pl.total_deductions, deductions: null });
+    }
+    const order = { error: 0, warn: 1, info: 2 };
+    checks.sort((a, c) => order[a.level] - order[c.level]);
+    return { month: mon, checks, diff, prev_month: prev.length ? mkey(E.addMonths(mon + "-01", -1)) : null };
+  }
+
+  // ================================================================== compliance calendar
+  if (p === "/api/compliance/calendar") {
+    const [fin, runs, filings] = await Promise.all([finals(), runsAll(), list("filing")]);
+    const done = Object.fromEntries(filings.map((f: any) => [f._id, f]));
+    const t = today();
+    const months = Array.from(new Set([...Object.keys(fin), ...Object.keys(runs)])).sort().slice(-6);
+    const items: any[] = [];
+    const nextMonthDay = (mon: string, d: number) => { const n = E.addMonths(mon + "-01", 1); return n.slice(0, 8) + String(d).padStart(2, "0"); };
+    const monthsBetween = (a: string, b: string) => Math.max(1, E.monthsInclusive(a, b) - (Number(b.slice(8)) < Number(a.slice(8)) ? 1 : 0));
+    for (const mon of months) {
+      const lines = fin[mon] ? await list("flines", [["month", "==", mon]]) : [];
+      const s = (f: (l: any) => number) => lines.reduce((a: number, l: any) => a + f(l), 0);
+      const ml = monLabel(mon + "-01");
+      const tdsDue = mon.endsWith("-03") ? mon.slice(0, 4) + "-04-30" : nextMonthDay(mon, 7);
+      const ob = [
+        { key: `TDS_${mon}`, what: `Deposit TDS deducted in ${ml}`, law: "Income-tax Act 2025 (rules 2026): by 7th of next month; March by 30 April",
+          due: tdsDue, amount: s((l) => Number(l.tds)), penalty: "interest 1.5% a month or part from deduction to payment (s.398)", rate: "tds" },
+        { key: `PF_${mon}`, what: `Pay PF and file ECR for ${ml}`, law: "Code on Social Security 2020 / EPF scheme: by 15th of next month",
+          due: nextMonthDay(mon, 15), amount: s((l) => Number(l.pf_employee) + Number(l.pf_employer)), penalty: "interest 12% a year, plus penal damages", rate: "pf" },
+        { key: `ESI_${mon}`, what: `Pay ESI contribution for ${ml}`, law: "Code on Social Security 2020 / ESI: by 15th of next month",
+          due: nextMonthDay(mon, 15), amount: s((l) => Number(l.esi_employee) + Number(l.esi_employer)), penalty: "interest 12% a year, plus damages", rate: "esi" },
+      ];
+      for (const o of ob) if (o.amount > 0 || !fin[mon]) items.push({ ...o, month: mon, finalised: !!fin[mon] });
+      if (mon.endsWith("-09") || mon.endsWith("-03")) {
+        const hs = mkey(E.halfYearStart(mon + "-01"));
+        let pt = 0;
+        for (const x of Object.keys(fin).filter((k) => k >= hs && k <= mon)) pt += (await list("flines", [["month", "==", x]])).reduce((a: number, l: any) => a + Number(l.pt), 0);
+        items.push({ key: `PT_${mon}`, what: `Pay professional tax for the half-year ending ${ml}`, law: "Greater Chennai Corporation: by 30 Sep / 31 Mar",
+          due: E.monthEnd(mon + "-01"), amount: pt, penalty: "interest / penalty as levied by the Corporation", rate: "pt", month: mon, finalised: !!fin[mon] });
+      }
+      if (["-06", "-09", "-12", "-03"].some((x) => mon.endsWith(x))) {
+        const y = Number(mon.slice(0, 4));
+        const due = mon.endsWith("-06") ? `${y}-07-31` : mon.endsWith("-09") ? `${y}-10-31` : mon.endsWith("-12") ? `${y + 1}-01-31` : `${y}-05-31`;
+        const q_ = { "06": "Q1", "09": "Q2", "12": "Q3", "03": "Q4" }[mon.slice(5)];
+        items.push({ key: `TDSRET_${mon}`, what: `File quarterly TDS statements for ${q_} (Form 138 salary, Form 140 others)`, law: "Income-tax Act 2025 s.397(3)(b)",
+          due, amount: 0, penalty: "fee Rs 200 a day, up to the TDS amount (s.427)", rate: "ret", month: mon, finalised: !!fin[mon] });
+        if (mon.endsWith("-03")) items.push({ key: `F130_${mon}`, what: `Issue Form 130 (earlier Form 16) to employees for tax year ${E.fyLabel(mon + "-01")}`,
+          law: "Generated from TRACES after the Q4 Form 138 is filed", due: `${y}-06-15`, amount: 0, penalty: "penalty for each day of delay", rate: "", month: mon, finalised: !!fin[mon] });
+      }
+    }
+    for (const it of items) {
+      const f = done[it.key];
+      it.status = f ? "DONE" : it.due < t ? "OVERDUE" : "DUE";
+      it.filed = f || null;
+      const end = f?.paid_on || t;
+      let est = 0;
+      if (end > it.due && it.amount > 0) {
+        if (it.rate === "tds") est = Math.round(it.amount * 0.015 * monthsBetween(E.monthEnd(it.month + "-01"), end));
+        if (it.rate === "pf" || it.rate === "esi") est = Math.round((it.amount * 0.12 * ((Date.parse(end) - Date.parse(it.due)) / 86400000)) / 365);
+      }
+      if (it.rate === "ret" && end > it.due) est = Math.round(200 * ((Date.parse(end) - Date.parse(it.due)) / 86400000));
+      it.penalty_estimate = est;
+    }
+    items.sort((a, c) => (a.due < c.due ? -1 : 1));
+    return { today: t, items };
+  }
+  if (p === "/api/compliance/filings" && method === "POST") {
+    requireAdmin();
+    const key = String(b.key || "");
+    if (!/^[A-Z0-9]+_\d{4}-\d{2}$/.test(key)) throw err(422, "Unknown obligation.");
+    if (b.undo) { await delDoc(`filing/${key}`); await audit("delete", "filing", key, {}); return { ok: true }; }
+    if (!b.paid_on) throw fieldsErr({ paid_on: "Enter the date it was paid or filed." });
+    const doc = { paid_on: b.paid_on, reference: String(b.reference || "").slice(0, 80), amount: num(b.amount), by: me().id, at: nowIso() };
+    await setDoc(`filing/${key}`, doc);
+    await audit("record", "filing", key, doc);
+    return { ok: true };
+  }
+
+  // ================================================================== full and final settlement
+  if (p === "/api/fnf" && method === "GET") return (await list("fnf")).sort((a: any, c: any) => (a.saved_at < c.saved_at ? 1 : -1));
+  if ((p === "/api/fnf/preview" || p === "/api/fnf") && method === "POST") {
+    if (p === "/api/fnf") requireAdmin(); else requireWrite();
+    const s = await fnfCompute(b);
+    if (p === "/api/fnf/preview") return s;
+    await assertNoFinalizedFrom(s.last_day, "Recording this exit");
+    const e = await getEmp(b.employee_id);
+    await updateDoc(`emp/${b.employee_id}`, { dol: s.last_day });
+    const id = `${b.employee_id}`;
+    await setDoc(`fnf/${id}`, { ...s, saved_at: nowIso(), saved_by: me().id });
+    await audit("exit", "employee", b.employee_id, { last_day: s.last_day, net: s.net, reason: s.reason, previous_dol: e.dol || null });
+    return s;
+  }
+  if ((m = R(/^\/fnf\/([^/]+)\/statement\.pdf$/))) {
+    const s = await getDoc(`fnf/${m[1]}`);
+    if (!s) throw err(404, "No saved settlement for this person.");
+    await saveFile(`Full_and_Final_${s.emp_code}.pdf`, await C.fnfPdf((await loadSettings()).company, s));
+    return "";
+  }
+
+  // ================================================================== arrears on a back-dated revision
+  if ((p === "/api/arrears/preview" || p === "/api/arrears/apply") && method === "POST") {
+    if (p === "/api/arrears/apply") requireAdmin(); else requireWrite();
+    const a = await arrearsCompute(b);
+    if (p === "/api/arrears/preview") return a;
+    const run = await getDoc(`runs/${a.pay_month}`);
+    if (!run) throw err(409, `Start the ${monLabel(a.pay_month + "-01")} payroll first: the arrears are paid in that month.`);
+    if (await getDoc(`final/${a.pay_month}`)) throw err(409, `${monLabel(a.pay_month + "-01")} is finalised.`);
+    const revDoc = (await getDoc(`rev/${b.employee_id}`)) || { list: [] };
+    const effNow = a.pay_month + "-01";
+    revDoc.list = (revDoc.list || []).filter((r: any) => r.effective_from !== effNow);
+    revDoc.list.push({ id: newId(), effective_from: effNow, monthly_ctc: a.new_ctc, reason: `Revision effective ${fmtD(a.effective_from)}; arrears for ${a.months.length} month(s) paid in ${monLabel(effNow)}`, created_at: nowIso(), created_by: me().id });
+    await setDoc(`rev/${b.employee_id}`, revDoc);
+    const inputs = run.inputs || {};
+    const cur = inputs[b.employee_id] || {};
+    inputs[b.employee_id] = { ...cur, arrears: r0(num(cur.arrears) + a.total), arrears_pf: a.pf_base > 0, arrears_esi: a.esi_applies, arrears_pt: true,
+      arrears_pf_base: r0(num(cur.arrears_pf_base) + a.pf_base), remarks: [cur.remarks, `Arrears ${fmtD(a.effective_from)} onwards`].filter(Boolean).join("; ") };
+    await updateDoc(`runs/${a.pay_month}`, { inputs });
+    await setDoc(`arrears/${b.employee_id}_${a.pay_month}`, { ...a, applied_at: nowIso(), applied_by: me().id });
+    await audit("arrears", "employee", b.employee_id, { effective_from: a.effective_from, new_ctc: a.new_ctc, total: a.total, pay_month: a.pay_month });
+    return a;
   }
 
   // ---- settings

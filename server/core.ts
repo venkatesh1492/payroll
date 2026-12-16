@@ -12,7 +12,7 @@ const MAX_FAILS = 8;
 const LOCK_MINUTES = 15;
 
 // Same rules as the Claude-hosted version: HR may read everything except "sec" and write only day-to-day records.
-const ADMIN_WRITE = new Set(["cfg", "rev", "prob", "adj", "final", "flines", "sec"]);
+const ADMIN_WRITE = new Set(["cfg", "rev", "prob", "adj", "final", "flines", "sec", "fnf", "filing", "arrears"]);
 const ADMIN_READ = new Set(["sec"]);
 
 type Res = { rows: any[]; rowCount: number | null };

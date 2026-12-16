@@ -14,6 +14,9 @@ import LeavePage from "./pages/Leave";
 import AdvancesPage from "./pages/Advances";
 import SettingsPage from "./pages/Settings";
 import AuditPage from "./pages/Audit";
+import CompliancePage from "./pages/Compliance";
+import TaxPage from "./pages/Tax";
+import ExitsPage from "./pages/Exits";
 import ProbationPrompt from "./components/ProbationPrompt";
 
 export default function App() {
@@ -59,6 +62,9 @@ function Shell() {
           <NavLink to="/attendance">Attendance</NavLink>
           <NavLink to="/leave">Leave</NavLink>
           <NavLink to="/advances">Advances</NavLink>
+          <NavLink to="/tax">Salary TDS</NavLink>
+          <NavLink to="/compliance">Compliance</NavLink>
+          {isAdmin && <NavLink to="/exits">Exits and arrears</NavLink>}
           {isAdmin && <><div className="sep" /><NavLink to="/settings">Settings</NavLink><NavLink to="/audit">Audit log</NavLink></>}
         </nav>
         <div className="who">
@@ -77,6 +83,9 @@ function Shell() {
           <Route path="/payroll/:month" element={<PayrollPage />} />
           <Route path="/leave" element={<LeavePage />} />
           <Route path="/advances" element={<AdvancesPage />} />
+          <Route path="/tax" element={<TaxPage />} />
+          <Route path="/compliance" element={<CompliancePage />} />
+          {isAdmin && <Route path="/exits" element={<ExitsPage />} />}
           {isAdmin && <Route path="/settings" element={<SettingsPage />} />}
           {isAdmin && <Route path="/audit" element={<AuditPage />} />}
           <Route path="*" element={<Navigate to="/" />} />

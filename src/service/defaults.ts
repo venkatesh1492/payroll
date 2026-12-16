@@ -1,4 +1,5 @@
 import type { StatConfig } from "../engine/engine";
+import { DEFAULT_TAX } from "../engine/tax";
 
 export const DEFAULT_SETTINGS: any = {
   company: { name: "", address: "", pt_location: "Greater Chennai Corporation" },
@@ -7,6 +8,12 @@ export const DEFAULT_SETTINGS: any = {
     weekly_offs: [6], comp_carry: "FY", auto_adjust_absence_to_leave: false },
   leave: { annual_days: 15, eligibility_months: 6, rounding: "HALF", encash_divisor: 30, encash_month: 3 },
   payroll: { pt_mode: "HALF_YEAR_END", probation_months: 3, block_on_incomplete_onboarding: false },
+  tax: { ...DEFAULT_TAX, salary_tds: true, default_regime: "NEW",
+    thresholds: { PROFESSIONAL: 50000, PARTNER: 20000 },
+    threshold_note: "Annual thresholds: fees for professional services Rs 50,000; payments to partners Rs 20,000 (s.393, earlier s.194J / s.194T). Edit if the Finance Act changes them." },
+  exit: { notice_divisor: 30, gratuity_days: 15, gratuity_month_days: 26, gratuity_ceiling: 2000000, gratuity_min_years: 5,
+    four_years_240_days: true, bonus_pct: 8.33, bonus_eligibility_wages: 21000, bonus_calc_ceiling: 7000 },
+  employer: { pf_code: "TN/MAS/3434141", esic_code: "", pt_number: "", tan: "" },
   onboarding_template: [
     "Appointment letter issued", "PAN collected", "Aadhaar collected", "Educational qualification certificates collected",
     "Intimation sent to HDFC banker for salary account opening", "Employee created in ClickUp", "Employee created in Petpooja",
@@ -36,6 +43,7 @@ export const DEFAULT_COMPONENTS = [
     note: "Excess of Basic+DA over the cap. Not an excluded item under s.2(y), so treated as wages for PF; excluded from ESI per spec, but ESI wages never go below Code wages." },
   { code: "OTHER", name: "Fixed Other Allowance", kind: "FIXED", pf: true, esi: true, pt: true, note: "Wages unless it is one of the s.2(y) exclusions." },
   { code: "FEE", name: "Professional Fee", kind: "FIXED", pf: false, esi: false, pt: false, note: "Professionals." },
+  { code: "REMUNERATION", name: "Partner Remuneration", kind: "FIXED", pf: false, esi: false, pt: false, note: "LLP partners." },
   { code: "STIPEND", name: "Stipend", kind: "FIXED", pf: false, esi: false, pt: false, note: "CA / CMA articles." },
   { code: "INCENTIVE", name: "Incentive", kind: "VARIABLE", pf: false, esi: false, pt: false, note: "Spec: no PF / ESI / PT. Verify ESI treatment." },
   { code: "CONVEYANCE_ACTUAL", name: "Conveyance (actuals)", kind: "VARIABLE", pf: false, esi: false, pt: false, note: "Reimbursement at actuals." },
@@ -44,7 +52,9 @@ export const DEFAULT_COMPONENTS = [
 
 export const DEFAULT_CATEGORIES = [
   { category: "EMPLOYEE", label: "Employee", statutory: true, tds: false, leave: true, attendance: true, payslip_title: "Payslip", amount_label: "Monthly CTC", tds_section_label: "" },
-  { category: "PROFESSIONAL", label: "Professional", statutory: false, tds: true, leave: false, attendance: true, payslip_title: "Statement of Fees", amount_label: "Monthly Fee",
-    tds_section_label: "TDS on professional fees (s.194J, IT Act 1961 / corresponding provision of IT Act 2025 - verify)" },
+  { category: "PROFESSIONAL", label: "Professional / Consultant", statutory: false, tds: true, leave: false, attendance: true, payslip_title: "Statement of Fees", amount_label: "Monthly Fee",
+    tds_section_label: "TDS on fees for professional or technical services: s.393(1), Income-tax Act 2025 (earlier s.194J)" },
+  { category: "PARTNER", label: "Partner (LLP)", statutory: false, tds: true, leave: false, attendance: false, payslip_title: "Statement of Partner Remuneration", amount_label: "Monthly Remuneration",
+    tds_section_label: "TDS on salary, remuneration, commission, bonus or interest to a partner: s.393(3) Sl. 7, Income-tax Act 2025 (earlier s.194T)" },
   { category: "ARTICLE", label: "CA / CMA Article", statutory: false, tds: false, leave: true, attendance: true, payslip_title: "Stipend Statement", amount_label: "Monthly Stipend", tds_section_label: "" },
 ];

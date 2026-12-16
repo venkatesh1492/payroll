@@ -80,4 +80,4 @@ export function useLoad<T>(fn: () => Promise<T>, deps: any[] = []) {
   return { data, setData, error, loading, reload };
 }
 
-export const CATEGORY_LABEL: Record<string, string> = { EMPLOYEE: "Employee", PROFESSIONAL: "Professional", ARTICLE: "CA / CMA Article" };
+export const CATEGORY_LABEL: Record<string, string> = { EMPLOYEE: "Employee", PROFESSIONAL: "Professional", PARTNER: "Partner", ARTICLE: "CA / CMA Article" };

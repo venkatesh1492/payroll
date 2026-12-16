@@ -32,6 +32,9 @@ export default function PayrollPage() {
     if (run) api(`/api/payroll/runs/${run.id}`).then(setDetail).catch((e) => setErr(errText(e)));
   }, [run?.id]);
 
+  const [checks, setChecks] = useState(false);
+  const [problems, setProblems] = useState<string[] | null>(null);
+  const statFile = (path: string) => { toast("Preparing file…"); download(path).then(() => toast("File ready")).catch((e: any) => e?.list?.length ? setProblems([e.message, ...e.list]) : toast(errText(e), true)); };
   async function act(fn: () => Promise<any>, ok?: string) {
     setBusy(true); setErr("");
     try { const d = await fn(); if (d?.run) setDetail(d); if (ok) toast(ok); runs.reload(); }
@@ -177,6 +180,12 @@ export default function PayrollPage() {
               <button onClick={() => { toast("Preparing file…"); download(`/api/payroll/runs/${detail.run.id}/payslips.pdf`).then(() => toast("File ready")).catch((e) => toast(errText(e), true)); }}>Download all payslips (PDF)</button>
               {isAdmin && locked && <button onClick={() => { toast("Preparing file…"); download(`/api/payroll/runs/${detail.run.id}/bank.xlsx`).then(() => toast("File ready")).catch((e) => toast(errText(e), true)); }}>Download bank transfer file</button>}
               {isAdmin && <button onClick={() => { toast("Preparing file…"); download(`/api/reports/form149.xlsx?fy=${fyOf(detail.run.id)}`).then(() => toast("File ready")).catch((e) => toast(errText(e), true)); }}>Form 149 working, FY {fyLabelOf(detail.run.id)} (Excel)</button>}
+              {isAdmin && locked && <>
+                <button onClick={() => statFile(`/api/payroll/runs/${detail.run.id}/ecr.txt`)}>PF ECR file</button>
+                <button onClick={() => statFile(`/api/payroll/runs/${detail.run.id}/esic.xlsx`)}>ESIC contribution sheet</button>
+                <button onClick={() => statFile(`/api/payroll/runs/${detail.run.id}/vouchers.pdf`)}>Consultant and partner vouchers</button>
+              </>}
+              <button onClick={() => setChecks(true)}>Checks and comparison with last month</button>
               {isAdmin && locked && <button className="danger" onClick={() => setReopen(true)}>Reopen month</button>}
               {!locked && <p className="small muted" style={{ margin: 0 }}>Downloads before finalising are marked DRAFT.</p>}
             </div>
@@ -184,6 +193,9 @@ export default function PayrollPage() {
         </div>
       )}
 
+      {checks && detail && <ChecksDialog month={detail.run.id} onClose={() => setChecks(false)} />}
+      {problems && <Modal title="Fix these first" onClose={() => setProblems(null)}><ul>{problems.map((p, i) => <li key={i}>{p}</li>)}</ul>
+        <div className="actions"><button className="primary" onClick={() => setProblems(null)}>OK</button></div></Modal>}
       {open && <Breakdown r={rows.find((x) => x.employee_id === open.employee_id) || open} runId={detail.run.id} onClose={() => setOpen(null)} />}
       {reopen && <ReopenDialog onClose={() => setReopen(false)} onConfirm={(reason) => { setReopen(false); act(() => api(`/api/payroll/runs/${detail.run.id}/reopen`, { body: { reason } }), "Month reopened"); }} />}
     </>
@@ -265,6 +277,28 @@ function ReopenDialog({ onClose, onConfirm }: { onClose: () => void; onConfirm: 
     <Modal title="Reopen this month" sub="Only the latest month can be reopened. Advance recoveries are reversed until you finalise again." onClose={onClose}>
       <Field label="Reason (recorded in the audit log)"><input value={reason} onChange={(e) => setReason(e.target.value)} autoFocus /></Field>
       <div className="actions"><button onClick={onClose}>Cancel</button><button className="danger" disabled={reason.trim().length < 5} onClick={() => onConfirm(reason)}>Reopen month</button></div>
+    </Modal>
+  );
+}
+
+function ChecksDialog({ month, onClose }: { month: string; onClose: () => void }) {
+  const { data, error } = useLoad<any>(() => api(`/api/payroll/runs/${month}/checks`), [month]);
+  const cls: Record<string, string> = { error: "err", warn: "", info: "ok" };
+  const lbl: Record<string, string> = { error: "Fix", warn: "Check", info: "Note" };
+  return (
+    <Modal wide title={`Checks for ${monthLabel(month + "-01")}`} sub={data?.prev_month ? `Compared with ${monthLabel(data.prev_month + "-01")} (finalised)` : "No finalised previous month to compare with."} onClose={onClose}>
+      {error && <div className="note err">{error}</div>}
+      {data && <>
+        {data.checks.length === 0 ? <p>Nothing unusual found.</p> :
+          <ul className="issues">{data.checks.map((c: any, i: number) => <li key={i}><span className={`tag ${cls[c.level]}`}>{lbl[c.level]}</span> <b>{c.who}:</b> {c.msg}</li>)}</ul>}
+        <h3>Month on month</h3>
+        <div className="tablewrap"><table>
+          <thead><tr><th>Code</th><th>Name</th><th className="num">Gross, last month</th><th className="num">Gross</th><th className="num">Net, last month</th><th className="num">Net</th><th className="num">Change in net</th></tr></thead>
+          <tbody>{data.diff.map((d: any) => <tr key={d.emp_code}><td>{d.emp_code}</td><td>{d.name}</td><td className="num">{rs(d.prev_gross)}</td><td className="num">{rs(d.gross)}</td>
+            <td className="num">{rs(d.prev_net)}</td><td className="num">{rs(d.net)}</td><td className="num">{d.prev_net !== null && d.net !== null ? rs(d.net - d.prev_net) : "–"}</td></tr>)}</tbody>
+        </table></div>
+      </>}
+      <div className="actions"><button className="primary" onClick={onClose}>Close</button></div>
     </Modal>
   );
 }

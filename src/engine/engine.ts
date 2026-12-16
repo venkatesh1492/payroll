@@ -65,6 +65,8 @@ export type AdvanceDue = { advance_id: string; balance: number; installment: num
 export type VariableInput = {
   incentive: number | null; conveyance_actual: number | null; arrears: number | null;
   arrears_pf?: boolean | null; arrears_esi?: boolean | null; arrears_pt?: boolean | null; advance_override?: number | null;
+  /** Part of the arrears that is wages for PF (from the arrears calculator). Default: the whole arrears amount. */
+  arrears_pf_base?: number | null;
 };
 export type Differential = { amount: number; pf: boolean | null; esi: boolean | null; pt: boolean | null };
 export type EmployeeSnapshot = {
@@ -174,8 +176,8 @@ export function computeStructure(ctc: number, rules: StructureRules, st: StatCon
   opts: { category?: string; pf_applicable?: boolean; pf_full?: boolean; esi_possible?: boolean } = {}): Structure {
   const category = opts.category ?? "EMPLOYEE";
   const pfApp = opts.pf_applicable ?? true, pfFull = opts.pf_full ?? false, esiPossible = opts.esi_possible ?? true;
-  if (category === "PROFESSIONAL" || category === "ARTICLE") {
-    const code = category === "PROFESSIONAL" ? "FEE" : "STIPEND";
+  if (category === "PROFESSIONAL" || category === "ARTICLE" || category === "PARTNER") {
+    const code = category === "PROFESSIONAL" ? "FEE" : category === "PARTNER" ? "REMUNERATION" : "STIPEND";
     return { components: { [code]: r0(ctc) }, gross: r0(ctc), code_wages: 0, addback: 0, esi_wages: 0, pf_wages: 0,
       employer_pf: 0, employer_esi: 0, esi_applicable: false, pf_applicable: false, ctc, ctc_difference: ctc - r0(ctc), errors: [] };
   }
@@ -309,6 +311,7 @@ export function evaluateAttendance(month: string, emp: EmployeeSnapshot, rules: 
 
 // ------------------------------------------------------------------ monthly line
 export type PayLine = {
+  salary_tax?: any; tds_info?: any;
   employee_id: string; category: string; monthly_ctc: number; full_gross: number; structure: Record<string, number>;
   earned: Record<string, number>; code_wages_full: number; code_wages_addback: number; calendar_days: number; service_days: number;
   paid_days: number; lop_days: number; lop_amount: number; prorata_reduction: number; statutory_share: number;
@@ -385,7 +388,8 @@ export function computeMonth(inp: MonthInput): PayLine {
   }
   const varTotal = vars.reduce((a, x) => a + x[1], 0);
   const grossPay = earnedGross + varTotal;
-  const varSum = (k: keyof Flags) => vars.filter((x) => x[2][k]).reduce((a, x) => a + x[1], 0);
+  const varSum = (k: keyof Flags) => vars.filter((x) => x[2][k])
+    .reduce((a, x) => a + (k === "pf" && x[0] === "ARREARS" && v.arrears_pf_base !== null && v.arrears_pf_base !== undefined ? r0(v.arrears_pf_base) : x[1]), 0);
 
   let pfWages = 0, pfEmp = 0, pfEr = 0;
   if (pfMember && share > 0) {

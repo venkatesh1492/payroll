@@ -5,7 +5,7 @@ import interBold from "../fonts/Inter_700Bold.ttf?url";
 import playfair from "../fonts/PlayfairDisplay_700Bold.ttf?url";
 
 const NAVY = "0D1B2A", GOLD = "C9A84C", CREAM = "FAF7F0";
-const monthName = (m: string) => new Date(m + "-01T00:00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+export const monthName = (m: string) => new Date(m + "-01T00:00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 
 export function inr(v: number) {
   const neg = v < 0;
@@ -38,18 +38,18 @@ export function words(v: number) {
 const E = (r: any, k: string) => Number(r.line.earned?.[k] || 0);
 export const REGISTER_COLS: [string, (r: any) => any, boolean][] = [
   ["Code", (r) => r.emp_code, false], ["Employee Name", (r) => r.name, false],
-  ["Category", (r) => ({ EMPLOYEE: "Employee", PROFESSIONAL: "Professional", ARTICLE: "Article" } as any)[r.category], false],
+  ["Category", (r) => ({ EMPLOYEE: "Employee", PROFESSIONAL: "Professional", PARTNER: "Partner", ARTICLE: "Article" } as any)[r.category], false],
   ["Paid Days", (r) => Number(r.line.paid_days), false], ["CTC", (r) => r.line.monthly_ctc, true],
-  ["Basic", (r) => E(r, "BASIC") + E(r, "FEE") + E(r, "STIPEND"), true], ["DA", (r) => E(r, "DA"), true], ["HRA", (r) => E(r, "HRA"), true],
+  ["Basic", (r) => E(r, "BASIC") + E(r, "FEE") + E(r, "STIPEND") + E(r, "REMUNERATION"), true], ["DA", (r) => E(r, "DA"), true], ["HRA", (r) => E(r, "HRA"), true],
   ["Allowances", (r) => E(r, "CONVEYANCE") + E(r, "SPECIAL") + E(r, "STAFF_WELFARE") + E(r, "OTHER") + r.line.conveyance_actual + r.line.leave_encashment, true],
   ["Incentives", (r) => r.line.incentive, true], ["Arrears", (r) => r.line.arrears + r.line.differential, true],
   ["PF", (r) => r.line.pf_employee, true], ["ESI", (r) => r.line.esi_employee, true], ["PT", (r) => r.line.pt, true], ["TDS", (r) => r.line.tds, true],
   ["LOP", (r) => r.line.lop_amount, true], ["Advance Deduction", (r) => r.line.advance_deduction, true], ["Net Salary", (r) => r.line.net_pay, true],
 ];
 
-async function excel() { return (await import("exceljs")).default; }
+export async function excel() { return (await import("exceljs")).default; }
 
-function hdr(ws: any, row: number, headers: string[]) {
+export function hdr(ws: any, row: number, headers: string[]) {
   headers.forEach((h, i) => {
     const c = ws.getCell(row, i + 1);
     c.value = h;
@@ -60,7 +60,7 @@ function hdr(ws: any, row: number, headers: string[]) {
   });
   ws.getRow(row).height = 32;
 }
-function title(ws: any, company: any, t: string) {
+export function title(ws: any, company: any, t: string) {
   ws.getCell(1, 1).value = company?.name || "Company name not set";
   ws.getCell(1, 1).font = { name: "Playfair Display", bold: true, size: 16, color: { argb: "FF" + NAVY } };
   ws.getCell(2, 1).value = t;
@@ -68,8 +68,8 @@ function title(ws: any, company: any, t: string) {
   ws.getCell(3, 1).value = company?.address || "";
   ws.getCell(3, 1).font = { name: "Inter", size: 9, color: { argb: "FF555555" } };
 }
-const MONEY_FMT = "#,##,##0;[Red]-#,##,##0";
-const colL = (n: number) => { let s = ""; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+export const MONEY_FMT = "#,##,##0;[Red]-#,##,##0";
+export const colL = (n: number) => { let s = ""; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
 
 export async function excelRegister(month: string, rows: any[], company: any, draft: boolean) {
   const ExcelJS = await excel();
@@ -164,7 +164,7 @@ async function b64(url: string) {
   for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode(...buf.subarray(i, i + 0x8000));
   return btoa(s);
 }
-async function pdfDoc(landscape: boolean) {
+export async function pdfDoc(landscape: boolean) {
   const { jsPDF } = await import("jspdf");
   const autoTable = (await import("jspdf-autotable")).default;
   if (!fontCache) fontCache = { reg: await b64(interRegular), semi: await b64(interSemi), bold: await b64(interBold), pf: await b64(playfair) };
@@ -175,7 +175,7 @@ async function pdfDoc(landscape: boolean) {
   }
   return { doc, autoTable };
 }
-function footer(doc: any, draft: boolean) {
+export function footer(doc: any, draft: boolean) {
   const n = doc.getNumberOfPages();
   const w = doc.internal.pageSize.getWidth(), h = doc.internal.pageSize.getHeight();
   for (let i = 1; i <= n; i++) {
@@ -191,7 +191,7 @@ function footer(doc: any, draft: boolean) {
     doc.text(`Page ${i} of ${n}`, w - 12, h - 8, { align: "right" });
   }
 }
-function heading(doc: any, company: any, t: string, x: number) {
+export function heading(doc: any, company: any, t: string, x: number) {
   doc.setFont("Playfair", "bold"); doc.setFontSize(15); doc.setTextColor(13, 27, 42);
   doc.text(company?.name || "Company name not set", x, 16);
   doc.setFont("Inter", "normal"); doc.setFontSize(8); doc.setTextColor(85, 85, 85);
@@ -221,7 +221,7 @@ export async function pdfRegister(month: string, rows: any[], company: any, draf
 }
 
 const EARN = [["BASIC", "Basic"], ["DA", "Dearness Allowance"], ["HRA", "House Rent Allowance"], ["CONVEYANCE", "Conveyance Allowance"],
-  ["SPECIAL", "Special Allowance"], ["STAFF_WELFARE", "Staff Welfare Allowance"], ["OTHER", "Other Allowance"], ["FEE", "Professional Fee"], ["STIPEND", "Stipend"]];
+  ["SPECIAL", "Special Allowance"], ["STAFF_WELFARE", "Staff Welfare Allowance"], ["OTHER", "Other Allowance"], ["FEE", "Professional Fee"], ["STIPEND", "Stipend"], ["REMUNERATION", "Partner Remuneration"]];
 
 export async function pdfPayslips(month: string, rows: any[], company: any, draft: boolean, cats: Record<string, any>, emps: Record<string, any>) {
   const { doc, autoTable } = await pdfDoc(false);
@@ -275,7 +275,11 @@ export async function pdfPayslips(month: string, rows: any[], company: any, draf
       const t = `Employer contributions (not deducted): PF Rs ${inr(l.pf_employer)}, ESI Rs ${inr(l.esi_employer)}. Leave balance: ${Number(l.attendance.leave_balance_after).toFixed(2)} day(s). Compensatory minutes carried: ${l.attendance.comp_closing}.`;
       doc.text(doc.splitTextToSize(t, 180), 15, y); y += 10;
     }
-    if (r.category === "PROFESSIONAL" && l.tds) { doc.text(doc.splitTextToSize(`TDS deducted at ${Number(e.tds_rate || 0)}%. ${cat.tds_section_label || ""}`, 180), 15, y); y += 10; }
+    if ((r.category === "PROFESSIONAL" || r.category === "PARTNER") && l.tds) { doc.text(doc.splitTextToSize(`TDS deducted at ${Number(e.tds_rate || 0)}%. ${cat.tds_section_label || ""}`, 180), 15, y); y += 10; }
+    if (r.category === "EMPLOYEE" && l.salary_tax) {
+      const st = l.salary_tax;
+      doc.text(doc.splitTextToSize(`Income tax (${st.regime === "OLD" ? "old" : "new"} regime): projected salary for the year Rs ${inr(st.projected_gross)}, estimated tax Rs ${inr(st.annual_tax)}. TDS this month Rs ${inr(l.tds)}.`, 180), 15, y); y += 10;
+    }
     doc.text("This is a computer-generated statement.", 15, y + 2);
   });
   if (!rows.length) doc.text("No lines.", 15, 40);

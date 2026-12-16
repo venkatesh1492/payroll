@@ -26,7 +26,7 @@ export default function People() {
       <div className="row" style={{ marginBottom: 12 }}>
         <input style={{ maxWidth: 280 }} placeholder="Search name, code or department" value={q} onChange={(e) => setQ(e.target.value)} />
         <select style={{ maxWidth: 200 }} value={cat} onChange={(e) => setCat(e.target.value)}>
-          <option value="">All categories</option><option value="EMPLOYEE">Employees</option><option value="PROFESSIONAL">Professionals</option><option value="ARTICLE">Articles</option>
+          <option value="">All categories</option><option value="EMPLOYEE">Employees</option><option value="PROFESSIONAL">Professionals</option><option value="PARTNER">Partners</option><option value="ARTICLE">Articles</option>
         </select>
         <label className="check"><input type="checkbox" checked={showExited} onChange={(e) => setShowExited(e.target.checked)} /> Show people who have left</label>
       </div>

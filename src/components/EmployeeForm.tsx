@@ -25,7 +25,7 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
   const alreadyConfirmed = confirmed ?? longServing;
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
   const cat = f.category;
-  const amountLabel = cat === "EMPLOYEE" ? "Monthly CTC (₹)" : cat === "PROFESSIONAL" ? "Monthly fee (₹)" : "Monthly stipend (₹)";
+  const amountLabel = cat === "EMPLOYEE" ? "Monthly CTC (₹)" : cat === "PROFESSIONAL" ? "Monthly fee (₹)" : cat === "PARTNER" ? "Monthly remuneration (₹)" : "Monthly stipend (₹)";
 
   useEffect(() => {
     if (editing || cat !== "EMPLOYEE" || !Number(f.monthly_ctc)) { setPreview(null); return; }
@@ -70,7 +70,7 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
         <div className="grid">
           <Field label="Category" error={errs.category}>
             <select value={f.category} onChange={set("category")} disabled={editing && !isAdmin}>
-              <option value="EMPLOYEE">Employee</option><option value="PROFESSIONAL">Professional</option><option value="ARTICLE">CA / CMA Article</option>
+              <option value="EMPLOYEE">Employee</option><option value="PROFESSIONAL">Professional / consultant</option><option value="PARTNER">Partner (LLP)</option><option value="ARTICLE">CA / CMA Article</option>
             </select>
           </Field>
           {F("emp_code", "Code", { maxLength: 30 })}
@@ -117,6 +117,20 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
               <input type="checkbox" checked={f.pf_on_full_wages} onChange={set("pf_on_full_wages")} /> PF on full wages (above ceiling)
             </label>
           </div>
+        </fieldset>
+      )}
+      {cat === "PARTNER" && (
+        <fieldset><legend>TDS on partner remuneration</legend>
+          <div className="grid">
+            <Field label="TDS rate" error={errs.tds_rate || (f.tds_rate === "" ? "Required before payroll" : undefined)}>
+              <select value={f.tds_rate} onChange={(e) => setF({ ...f, tds_rate: e.target.value, tds_mode: "DEDUCT" })}>
+                <option value="">Choose…</option>
+                <option value="10">10%, partner remuneration (s.393(3), earlier s.194T)</option>
+                <option value="20">20%, no PAN</option>
+              </select>
+            </Field>
+          </div>
+          <p className="small muted" style={{ margin: "8px 0 0", maxWidth: "68ch" }}>TDS applies once the year's salary, remuneration, commission, bonus and interest to the partner exceed Rs 20,000. Remuneration is deductible to the LLP only within the partnership deed and the section 40(b) limits (earlier Act); check the deed before payment.</p>
         </fieldset>
       )}
       {cat === "PROFESSIONAL" && (

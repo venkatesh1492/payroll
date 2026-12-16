@@ -46,7 +46,7 @@ export default function EmployeePage() {
           <dt>Bank</dt><dd>{e.bank_name || "–"}, {secret ? secret.bank_account : e.bank_account_masked || "–"}, {e.ifsc || "–"}</dd>
           {e.category === "EMPLOYEE" && <><dt>PF</dt><dd>{e.pf_member === null ? <span className="tag err">Not chosen</span> : e.pf_member ? `Member${e.pf_on_full_wages ? ", on full wages" : ""}` : "Excluded"}; UAN {e.uan || "–"}</dd>
             <dt>ESI IP</dt><dd>{e.esi_ip || "–"}</dd></>}
-          {e.category === "PROFESSIONAL" && <><dt>TDS</dt><dd>{e.tds_rate === null ? <span className="tag err">Not chosen</span> : e.tds_rate === 0 ? "Not liable" : e.tds_mode === "FORM149" ? `${e.tds_rate}%, not deducted (Form 149 at year end)` : `${e.tds_rate}%, deducted monthly`}</dd></>}
+          {(e.category === "PROFESSIONAL" || e.category === "PARTNER") && <><dt>TDS</dt><dd>{e.tds_rate === null ? <span className="tag err">Not chosen</span> : e.tds_rate === 0 ? "Not liable" : e.tds_mode === "FORM149" ? `${e.tds_rate}%, not deducted (Form 149 at year end)` : `${e.tds_rate}%, deducted monthly`}</dd></>}
           {e.category === "ARTICLE" && <><dt>Articleship</dt><dd>{e.article_course || "–"}, from {dmy(e.article_start)}</dd></>}
           {isAdmin && !secret && <><dt></dt><dd><button onClick={async () => { try { setSecret(await api(`/api/employees/${e.id}/sensitive`)); } catch (x) { toast(errText(x), true); } }}>Show full account and Aadhaar numbers</button> <span className="small muted">This is recorded in the audit log.</span></dd></>}
         </dl>

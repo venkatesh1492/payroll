@@ -70,6 +70,9 @@ async () => {
   r.import = await A("/api/attendance/import", { form: fd });
   const bad = new FormData(); bad.append("file", new File(["emp_code,date,in_time,out_time\nZZZ,2026-11-02,09:30,18:30\n"], "bad.csv"));
   try { await A("/api/attendance/import", { form: bad }); r.badImport = "accepted"; } catch (e) { r.badImport = e.list?.[0] || e.message; }
+  // Fees paid Apr-Oct before the app: the year's threshold is already crossed
+  await A(`/api/employees/${ids.P001}/tax`, { method: "PUT", body: { ytd_opening: { fy: "2026-04-01", gross: 315000, tds: 31500 } } });
+  await A(`/api/employees/${ids.P002}/tax`, { method: "PUT", body: { ytd_opening: { fy: "2026-04-01", gross: 210000, tds: 21000 } } });
   await A("/api/advances", { body: { employee_id: ids.E001, given_on: "2026-10-20", amount: 10000, installment: 2500, recovery_start: "2026-11-01", note: "Medical" } });
   let run = await A("/api/payroll/runs", { body: { month: "2026-11" } });
   r.firstErrors = Object.fromEntries(run.rows.map((x) => [x.emp_code, Object.keys(x.errors).sort()]));
@@ -116,6 +119,39 @@ async () => {
   r.reopenNoReason = await tryErr(() => A("/api/payroll/runs/2026-12/reopen", { body: { reason: "" } }));
   r.reopen = (await A("/api/payroll/runs/2026-12/reopen", { body: { reason: "Correct incentive" } })).run.status;
   r.advAfterReopen = (await A("/api/advances")).map((a) => a.balance);
+  // ---- Phase 1 compliance
+  const fetchFile = async (path) => { window.__lastDownload = null; try { await A(path); } catch (e) { return { err: e.status, msg: e.message, list: e.list || [] }; } const d = window.__lastDownload; return d ? { name: d.filename, size: d.blob.size, text: d.filename.endsWith(".txt") ? await d.blob.text() : null, b64: d.filename.endsWith(".xlsx") ? btoa(String.fromCharCode(...new Uint8Array(await d.blob.arrayBuffer()))) : null } : null; };
+  r.ecr1 = await fetchFile("/api/payroll/runs/2026-11/ecr.txt");
+  const nums = { E002: ["101234567892", ""], E003: ["101234567893", "3112345678"], E004: ["101234567894", "3112345679"] };
+  for (const [c, [uan, ip]] of Object.entries(nums)) { const e = await A(`/api/employees/${ids[c]}`); await A(`/api/employees/${ids[c]}`, { method: "PUT", body: { ...e, uan, esi_ip: ip || null } }); }
+  r.ecr2 = await fetchFile("/api/payroll/runs/2026-11/ecr.txt");
+  r.esic2 = await fetchFile("/api/payroll/runs/2026-11/esic.xlsx");
+  r.ecrDraft = await fetchFile("/api/payroll/runs/2026-12/ecr.txt");
+  r.esic = await fetchFile("/api/payroll/runs/2026-11/esic.xlsx");
+  r.vouchers = await fetchFile("/api/payroll/runs/2026-11/vouchers.pdf");
+  r.registers = await fetchFile("/api/reports/registers.xlsx?from=2026-11&to=2026-11");
+  r.checks = await A("/api/payroll/runs/2026-12/checks");
+  r.cal = await A("/api/compliance/calendar");
+  await A("/api/compliance/filings", { body: { key: "TDS_2026-11", paid_on: "2026-12-05", reference: "CIN123", amount: 1 } });
+  r.cal2 = (await A("/api/compliance/calendar")).items.find((x) => x.key === "TDS_2026-11");
+  r.taxCmp = await A("/api/tax/comparison?month=2026-12");
+  r.taxPdf = await fetchFile(`/api/reports/tax-computation.pdf?employee_id=${ids.E002}&month=2026-12`);
+  const part = await A("/api/employees", { body: { emp_code: "PT01", name: "Partner One", category: "PARTNER", doj: "2026-12-01", monthly_ctc: 100000, pan: "GPOPP1234T", tds_rate: 10,
+    department: "Partners", designation: "Partner", bank_name: "HDFC Bank", bank_account: "50100123499", ifsc: "HDFC0001234" } });
+  r.partnerBadRate = await tryErr(() => A("/api/employees", { body: { emp_code: "PT02", name: "Partner Two", category: "PARTNER", doj: "2026-12-01", monthly_ctc: 1000, pan: "GPOPP1235T", tds_rate: 2, bank_name: "HDFC Bank", bank_account: "50100123498", ifsc: "HDFC0001234" } }));
+  const dec2 = await A("/api/payroll/runs/2026-12/compute", { method: "POST" });
+  const pl = dec2.rows.find((x) => x.emp_code === "PT01");
+  r.partner = pl ? [pl.line.gross_pay, pl.line.tds, pl.line.pf_employee, pl.line.esi_employee, pl.line.pt] : null;
+  r.arrPrev = await A("/api/arrears/preview", { body: { employee_id: ids.E002, effective_from: "2026-11-01", monthly_ctc: 66000 } });
+  r.arrApply = await A("/api/arrears/apply", { body: { employee_id: ids.E002, effective_from: "2026-11-01", monthly_ctc: 66000 } });
+  const dec3 = await A("/api/payroll/runs/2026-12");
+  const e2 = dec3.rows.find((x) => x.emp_code === "E002");
+  r.arrInDec = [e2.line.arrears, e2.line.monthly_ctc];
+  r.fnfPrev = await A("/api/fnf/preview", { body: { employee_id: ids.E002, last_day: "2026-12-31", reason: "RESIGNATION", leave_days: 10, notice_shortfall_days: 5 } });
+  r.fnfShort = await A("/api/fnf/preview", { body: { employee_id: ids.E004, last_day: "2026-12-31", reason: "RESIGNATION" } });
+  r.fnfSave = await A("/api/fnf", { body: { employee_id: ids.E002, last_day: "2026-12-31", reason: "RESIGNATION", leave_days: 10, notice_shortfall_days: 5 } });
+  r.fnfList = (await A("/api/fnf")).length;
+  r.fnfPdf = await fetchFile(`/api/fnf/${ids.E002}/statement.pdf`);
   r.leave = (await A("/api/leave/balances?month=2026-12")).map((x) => [x.emp_code, x.balance]);
   r.audit = (await A("/api/audit")).length;
   r.ids = ids;
@@ -183,8 +219,54 @@ with sync_playwright() as p:
     check("reopen reverses recovery", r["advAfterReopen"] == [7500], r["advAfterReopen"])
     check("leave: E002 used 1 day of 15", dict(r["leave"]).get("E002") == 14, r["leave"])
     check("audit log written", r["audit"] > 30, r["audit"])
+    # ---- Phase 1 compliance
+    e1 = r["ecr1"] or {}
+    check("ECR refused: E002-E004 have no UAN", e1.get("err") == 422 and len(e1.get("list", [])) >= 3, e1)
+    ecr = (r["ecr2"] or {}).get("text") or ""
+    rows = [l.split("#~#") for l in ecr.strip().split("\n")] if ecr else []
+    check("ECR: 4 members, 11 fields each", len(rows) == 4 and all(len(x) == 11 for x in rows), r["ecr2"])
+    if rows:
+        a = next(x for x in rows if x[0] == "101234567890")
+        check("ECR E001: EPF wages 21527 (Rs 25,000 ceiling), EPS/EDLI 15000, EE 2583, EPS 1250, ER diff 1333", a[1] == "ARUN KUMAR" and a[3:9] == ["21527", "15000", "15000", "2583", "1250", "1333"], a)
+    es = r["esic2"] or {}
+    if es.get("b64"):
+        open("/tmp/esic.xlsx", "wb").write(base64.b64decode(es["b64"]))
+        ws = openpyxl.load_workbook("/tmp/esic.xlsx").worksheets[0]
+        data = [[c.value for c in row] for row in ws.iter_rows(min_row=2) if row[0].value]
+        check("ESIC: E003, E004 rows", len(data) == 2 and str(data[0][0]).startswith("31"), data)
+    else:
+        check("ESIC sheet", False, es)
+    check("ECR refused for a draft month", (r["ecrDraft"] or {}).get("err") == 409, r["ecrDraft"])
+    check("vouchers PDF", (r["vouchers"] or {}).get("size", 0) > 2000, r["vouchers"])
+    rg = r["registers"] or {}
+    if rg.get("b64"):
+        open("/tmp/reg.xlsx", "wb").write(base64.b64decode(rg["b64"]))
+        wb = openpyxl.load_workbook("/tmp/reg.xlsx")
+        check("registers workbook has wages, muster roll, deductions", len(wb.sheetnames) >= 3, wb.sheetnames)
+    else:
+        check("registers workbook", False, rg)
+    check("ESIC sheet or clear refusal", (r["esic"] or {}).get("b64") or (r["esic"] or {}).get("err") in (404, 422), r["esic"])
+    check("checks list and diff", isinstance(r["checks"]["checks"], list) and len(r["checks"]["diff"]) >= 7, r["checks"])
+    keys = [x["key"] for x in r["cal"]["items"]]
+    check("calendar has TDS, PF for Nov", "TDS_2026-11" in keys and "PF_2026-11" in keys, keys)
+    tdsNov = next(x for x in r["cal"]["items"] if x["key"] == "TDS_2026-11")
+    check("TDS Nov due 07-12-2026", tdsNov["due"] == "2026-12-07", tdsNov)
+    check("filing marked done", r["cal2"]["status"] == "DONE" and r["cal2"]["penalty_estimate"] == 0, r["cal2"])
+    check("tax comparison has employees only", len(r["taxCmp"]["rows"]) == 4 and all(x["chosen_tax"] >= 0 for x in r["taxCmp"]["rows"]), r["taxCmp"]["rows"])
+    check("tax computation PDF", (r["taxPdf"] or {}).get("size", 0) > 2000, r["taxPdf"])
+    check("partner: 10% TDS above Rs 20,000, no PF/ESI/PT", r["partner"] is not None and r["partner"][1] == round(r["partner"][0] * 0.10) and r["partner"][2:] == [0, 0, 0], r["partner"])
+    check("partner rate 2% refused", r["partnerBadRate"] == 422, r["partnerBadRate"])
+    ap = r["arrPrev"]
+    check("arrears preview: Nov difference", len(ap["months"]) == 1 and ap["total"] > 0 and ap["pay_month"] == "2026-12", ap)
+    check("arrears paid in Dec at new CTC", r["arrInDec"][0] == ap["total"] and r["arrInDec"][1] == 66000, r["arrInDec"])
+    fp = r["fnfPrev"]
+    labels = [i["label"] for i in fp["items"]]
+    check("F&F E002: gratuity (3y8m -> 4y? no: < 5y)", "Gratuity" not in labels, labels)
+    check("F&F E002: leave encashment and notice recovery", "Leave encashment" in labels and any("notice" in l for l in labels), labels)
+    check("F&F saved and listed", r["fnfList"] == 1 and r["fnfSave"]["last_day"] == "2026-12-31", r["fnfSave"])
+    check("F&F statement PDF", (r["fnfPdf"] or {}).get("size", 0) > 2000, r["fnfPdf"])
     check("no page errors", not errors, errors[:3])
-    json.dump(r["ids"], open("/tmp/ids.json", "w"))
+    json.dump(r["ids"], open("/tmp/ids.json", "w")); json.dump({k: v for k, v in r.items() if k not in ("f149",)}, open("/tmp/e2e_r.json", "w"), default=str)
     # HR role cannot do admin actions
     pg.evaluate("localStorage.setItem('mockRole','HR')")
     if SERVER: pg.evaluate(f"localStorage.setItem('svtvp-payroll-session', '{TOK['HR']}')")
