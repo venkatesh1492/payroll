@@ -123,13 +123,13 @@ function empOut(e: Emp, revs: any[] | undefined, prob: any, full = false) {
     department: e.department || "", designation: e.designation || "", status: statusOf(e, prob),
     current_ctc: ctcOn(e, revs, t >= e.doj ? t : e.doj), probation_end: e.probation_end || null,
     probation_due: statusOf(e, prob) === "REVIEW DUE", onboarding_done: (e.onboarding || []).filter((x: any) => x.done).length,
-    onboarding_total: (e.onboarding || []).length, missing: missingFields(e) };
+    onboarding_total: (e.onboarding || []).length, missing: missingFields(e), attendo_id: e.attendo_id || "" };
   if (full) Object.assign(o, {
     email: e.email || "", phone: e.phone || "", bank_name: e.bank_name || "", ifsc: e.ifsc || "", pan: e.pan || "",
     bank_account_masked: e.bank_account ? "XXXX" + e.bank_account.slice(-4) : "", aadhaar_masked: e.aadhaar_last4 ? "XXXX XXXX " + e.aadhaar_last4 : "",
     pf_member: e.pf_member ?? null, pf_on_full_wages: !!e.pf_on_full_wages, uan: e.uan || "", esi_ip: e.esi_ip || "",
     tds_rate: e.tds_rate ?? null, tds_mode: e.tds_mode ?? (e.tds_rate ? "DEDUCT" : null), tax_regime: e.tax_regime || "NEW",
-    tax_decl: e.tax_decl || {}, ytd_opening: e.ytd_opening || null, eps_member: e.eps_member !== false, shift_id: e.shift_id || null, address: e.address || "", article_course: e.article_course || "", article_start: e.article_start || null,
+    tax_decl: e.tax_decl || {}, ytd_opening: e.ytd_opening || null, eps_member: e.eps_member !== false, shift_id: e.shift_id || null, address: e.address || "", attendo_id: e.attendo_id || "", article_course: e.article_course || "", article_start: e.article_start || null,
     revisions: allRevisions(e, revs), onboarding: e.onboarding || [], probation_review: prob || null, joining_ctc: e.joining_ctc });
   return o;
 }
@@ -174,7 +174,7 @@ function cleanEmp(b: any, isAdminUser: boolean) {
   b.__warnings = w;
 }
 const EMP_FIELDS = ["emp_code", "name", "category", "doj", "dol", "department", "designation", "email", "phone", "bank_name", "ifsc", "pan",
-  "pf_member", "pf_on_full_wages", "uan", "esi_ip", "tds_rate", "tds_mode", "article_course", "article_start", "tax_regime", "eps_member", "shift_id", "address"];
+  "pf_member", "pf_on_full_wages", "uan", "esi_ip", "tds_rate", "tds_mode", "article_course", "article_start", "tax_regime", "eps_member", "shift_id", "address", "attendo_id"];
 function applyEmp(e: any, b: any) {
   for (const f of EMP_FIELDS) e[f] = b[f] === undefined ? null : b[f];
   if (e.dol === "") e.dol = null;
@@ -222,13 +222,52 @@ type Ctx = Awaited<ReturnType<typeof monthContext>>;
 
 function inService(e: Emp, ms: string, me_: string) { return e.doj <= me_ && (!e.dol || e.dol >= ms); }
 
+/** Recoveries from finalised months, per loan. For a loan entered with an opening outstanding as on a date, only later months count. */
 function advanceBalances(ctx: { advs: any[]; fin: Record<string, any> }, excludeMonth?: string) {
   const rec: Record<string, number> = {};
+  const startOf: Record<string, string> = Object.fromEntries(ctx.advs.filter((a: any) => a.opening_as_of).map((a: any) => [a._id, mkey(a.opening_as_of)]));
   for (const [m, f] of Object.entries(ctx.fin)) {
     if (m === excludeMonth) continue;
-    for (const [aid, amt] of Object.entries(f.recoveries || {})) rec[aid] = (rec[aid] || 0) + Number(amt);
+    for (const [aid, amt] of Object.entries(f.recoveries || {})) {
+      if (startOf[aid] && m < startOf[aid]) continue;
+      rec[aid] = (rec[aid] || 0) + Number(amt);
+    }
   }
   return rec;
+}
+/** The amount recovery works down from: the outstanding entered for an older loan, else the amount given. */
+function loanBase(a: any) { return a.opening_outstanding !== null && a.opening_outstanding !== undefined && a.opening_outstanding !== "" ? Number(a.opening_outstanding) : Number(a.amount); }
+
+/**
+ * Month-by-month schedule of a loan: actual recoveries for finalised months, the instalment (or this month's override) after that.
+ * Perquisite (Income-tax Rules 2026, rule 15(5) Table IV): interest at the SBI rate for the purpose, as on 1 April of the tax year,
+ * less interest charged, on the maximum outstanding of each month; nothing if the employee's loans in aggregate do not exceed Rs 2,00,000
+ * or the loan is for treatment of a specified disease.
+ */
+function loanSchedule(a: any, fin: Record<string, any>, opts: { override?: number | null; overrideMonth?: string; perq?: { rate: number | null; threshold: number }; aggregate?: number } = {}) {
+  const base = loanBase(a);
+  const startM = mkey(a.opening_as_of || a.given_on);
+  const recM = mkey(a.recovery_start);
+  const rows: any[] = [];
+  let bal = base, m = startM, guard = 0;
+  const lastFin = Object.keys(fin).sort().pop() || "";
+  const applies = opts.perq && opts.perq.rate !== null && a.purpose !== "MEDICAL" && (opts.aggregate ?? base) > opts.perq.threshold;
+  const diff = applies ? Math.max(0, Number(opts.perq!.rate) - Number(a.interest_rate || 0)) : 0;
+  while (bal > 0.5 && guard++ < 360) {
+    const opening = bal;
+    let rec = 0, status = "";
+    if (fin[m]) { rec = Number(fin[m].recoveries?.[a._id] || 0); status = fin[m].imported ? "Imported" : "Recovered"; }
+    else if (m < recM) { status = "Before recovery starts"; }
+    else if (opts.overrideMonth === m && opts.override !== null && opts.override !== undefined) { rec = Math.min(bal, Number(opts.override)); status = "This month (changed)"; }
+    else { rec = Math.min(bal, Number(a.installment)); status = Number(a.installment) > 0 ? "Scheduled" : "Paused"; }
+    bal = Math.max(0, opening - rec);
+    const perq = applies ? r0((opening * diff) / 1200) : 0;
+    rows.push({ month: m, opening, recovery: r0(rec), closing: r0(bal), status, perquisite: perq });
+    if (!fin[m] && Number(a.installment) <= 0 && m > (lastFin || m) && rows.length > 24) break;
+    m = mkey(E.addMonths(m + "-01", 1));
+    if (m <= lastFin) continue;
+  }
+  return { base, rows, perquisite_applies: !!applies, rate_gap: diff };
 }
 
 /** Attendance rules for the employee's shift (Settings > Shifts); the default hours otherwise. */
@@ -283,7 +322,7 @@ function buildInput(ctx: Ctx, e: Emp, inputs: any): E.MonthInput {
   const rec = advanceBalances(ctx, mkey(ctx.ms));
   const advances = ctx.advs.filter((x: any) => x.employee_id === id && x.recovery_start <= ctx.ms)
     .sort((p: any, q: any) => (p.given_on + p._id < q.given_on + q._id ? -1 : 1))
-    .map((x: any) => ({ advance_id: x._id, balance: Number(x.amount) - (rec[x._id] || 0), installment: Number(x.installment) }))
+    .map((x: any) => ({ advance_id: x._id, balance: loanBase(x) - (rec[x._id] || 0), installment: Number(x.installment) }))
     .filter((x) => x.balance > 0);
   // leave
   let leave: E.LeaveContext = { balance_before_credit: 0, credit_days: 0, credit_date: null };
@@ -357,6 +396,19 @@ function applyTaxes(ctx: Ctx, e: Emp, line: any) {
   const goLive = ctx.flFy.some((l: any) => l.employee_id === e._id && l.month < mkey(ctx.ms)) || ctx.ms === fy || e.doj >= fy && e.doj >= ctx.ms;
   if (e.category === "EMPLOYEE" && tax.salary_tds) {
     const sy = salaryYear(ctx, e, line);
+    const lp = tax.loan_perquisite || {};
+    if (lp.sbi_rate !== null && lp.sbi_rate !== undefined && lp.sbi_rate !== "") {
+      const mine = ctx.advs.filter((x: any) => x.employee_id === e._id);
+      if (mine.length) {
+        const rec = advanceBalances(ctx);
+        const agg = mine.reduce((t: number, x: any) => t + Math.max(0, loanBase(x) - (rec[x._id] || 0)), 0);
+        const fyS = mkey(fy), fyE = mkey(E.fyEnd(fy));
+        let perq = 0;
+        for (const x of mine) perq += loanSchedule(x, ctx.fin, { perq: { rate: Number(lp.sbi_rate), threshold: Number(lp.threshold ?? 200000) }, aggregate: Math.max(agg, loanBase(x)) })
+          .rows.filter((r: any) => r.month >= fyS && r.month <= fyE).reduce((t: number, r: any) => t + r.perquisite, 0);
+        if (perq > 0) { (sy.y as any).perquisites = perq; line.loan_perquisite = perq; }
+      }
+    }
     const decl = { ...(e.tax_decl || {}), metro: e.tax_decl?.metro !== false };
     const regime = e.tax_regime === "OLD" ? "OLD" : "NEW";
     const res = T.computeTax(regime, sy.y, decl, tax);
@@ -471,7 +523,9 @@ async function finalizeRun(m: string) {
 
 async function reopenRun(m: string, reason: string) {
   requireAdmin();
-  if (!(await getDoc(`final/${m}`))) throw err(409, "Only a finalised month can be reopened.");
+  const fz = await getDoc(`final/${m}`);
+  if (!fz) throw err(409, "Only a finalised month can be reopened.");
+  if (fz.imported) throw err(409, "This month was imported from earlier records. Correct it by importing the file again (Payroll → Import history), or remove the import.");
   if (!reason || reason.trim().length < 5) throw err(422, "Give a reason for reopening (at least 5 characters).");
   const later = Object.keys(await runsAll()).filter((x) => x > m).sort();
   if (later.length) throw err(409, `${monLabel(later[0] + "-01")} exists after this month. Only the latest month can be reopened.`);
@@ -655,7 +709,7 @@ async function fnfCompute(b: any) {
   const short = Math.max(0, num(b.notice_shortfall_days));
   if (short && !b.waive_notice) items.push({ label: "Less: notice pay recovery", basis: `${short} day(s) not served x monthly gross Rs ${X.inr(gross)} / ${X_.notice_divisor}`, amount: -r0((gross * short) / num(X_.notice_divisor, 30)) });
   const rec = advanceBalances({ advs, fin });
-  const outstanding = advs.filter((x: any) => x.employee_id === e._id).reduce((a: number, x: any) => a + Math.max(0, Number(x.amount) - (rec[x._id] || 0)), 0);
+  const outstanding = advs.filter((x: any) => x.employee_id === e._id).reduce((a: number, x: any) => a + Math.max(0, loanBase(x) - (rec[x._id] || 0)), 0);
   if (outstanding > 0) items.push({ label: "Less: advance / loan outstanding", basis: "Balance after finalised recoveries", amount: -r0(outstanding) });
   if (num(b.other_recovery)) items.push({ label: "Less: " + (b.other_recovery_label || "other recovery"), basis: "As entered", amount: -r0(num(b.other_recovery)) });
   notes.push("Salary for the final month is paid through that month's payroll run (the leaving date is set on the employee record).");
@@ -774,6 +828,28 @@ async function dashboardMore(month: string, active: Emp[], runs: Record<string, 
     history, gaps: Object.entries(gaps).map(([field, people]) => ({ field, people })).sort((a, c) => c.people.length - a.people.length),
   };
 }
+
+function loanExtras(b: any, amount: number) {
+  const has = b.opening_outstanding !== null && b.opening_outstanding !== undefined && b.opening_outstanding !== "";
+  const f: Record<string, string> = {};
+  const oo = has ? num(b.opening_outstanding) : null;
+  if (has && !(oo! >= 0)) f.opening_outstanding = "Enter the outstanding amount (0 or more).";
+  if (has && oo! > amount) f.opening_outstanding = "Outstanding can't be more than the amount given.";
+  if (has && !/^\d{4}-\d{2}-\d{2}$/.test(b.opening_as_of || "")) f.opening_as_of = "Enter the date the outstanding is as on.";
+  const ir = b.interest_rate === undefined || b.interest_rate === "" || b.interest_rate === null ? 0 : num(b.interest_rate);
+  if (!(ir >= 0 && ir <= 50)) f.interest_rate = "Interest rate must be between 0 and 50% a year.";
+  if (Object.keys(f).length) throw fieldsErr(f);
+  return { opening_outstanding: oo, opening_as_of: has ? b.opening_as_of : null, interest_rate: ir, purpose: b.purpose === "MEDICAL" ? "MEDICAL" : "GENERAL" };
+}
+
+const HIST_COLS: [string, string, ...string[]][] = [
+  ["month", "Month"], ["emp_code", "Emp code", "employee code", "code"], ["name", "Name", "employee name"], ["paid_days", "Paid days"], ["lop_days", "LOP days"], ["leave_days", "Leave taken (days)"],
+  ["basic", "Basic"], ["da", "DA"], ["hra", "HRA"], ["conveyance", "Conveyance"], ["special", "Special allowance"], ["staff_welfare", "Staff welfare allowance", "sw"], ["other", "Other allowances"],
+  ["fee", "Professional fee"], ["stipend", "Stipend"], ["remuneration", "Partner remuneration"],
+  ["incentive", "Incentive / bonus"], ["arrears", "Arrears"], ["gross", "Gross pay", "gross"], ["pf_employee", "Employee PF"], ["pf_employer", "Employer PF"],
+  ["esi_employee", "Employee ESI"], ["esi_employer", "Employer ESI"], ["pt", "Professional tax"], ["tds", "TDS"], ["loan", "Loan / advance recovery"],
+  ["other_deductions", "Other deductions"], ["net", "Net pay", "net"], ["pf_wages", "PF wages"], ["esi_wages", "ESI wages"], ["remarks", "Remarks"],
+];
 
 // ------------------------------------------------------------------ router
 type Opts = { method?: string; body?: any; form?: FormData };
@@ -1047,6 +1123,243 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     return { ok: true };
   }
 
+  // ================================================================== payroll history for months paid before the app
+  if (p === "/api/history" && method === "GET") {
+    requireAdmin();
+    const [fin, runs] = await Promise.all([finals(), runsAll()]);
+    const firstApp = Object.keys(runs).filter((x) => !fin[x]?.imported).sort()[0] || null;
+    const months = Object.entries(fin).filter(([, f]) => f.imported).map(([mm, f]) => ({ month: mm, people: f.employees, gross: f.gross_total, net: f.net_total, file: f.source_file || "", at: f.finalized_at }))
+      .sort((x, y) => (x.month < y.month ? -1 : 1));
+    return { months, first_app_month: firstApp, fy: E.fyStart(today()) };
+  }
+  if (p === "/api/history/template.xlsx") {
+    requireAdmin();
+    const [emps, fin, settings] = await Promise.all([employees(), finals(), loadSettings()]);
+    const fy = q.get("fy") || E.fyStart(today());
+    const firstApp = Object.keys(await runsAll()).filter((x) => !fin[x]?.imported).sort()[0] || mkey(today());
+    const months: string[] = [];
+    for (let mm = mkey(fy); mm < firstApp && months.length < 12; mm = mkey(E.addMonths(mm + "-01", 1))) months.push(mm);
+    const ExcelJS = await X.excel();
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("Payroll history");
+    ws.addRow(HIST_COLS.map((c) => c[1]));
+    X.hdr(ws, 1, HIST_COLS.map((c) => c[1]));
+    for (const mm of months) for (const e of emps.filter((x) => inService(x, mm + "-01", E.monthEnd(mm + "-01"))).sort((a, c) => (a.emp_code < c.emp_code ? -1 : 1)))
+      ws.addRow([mm, e.emp_code, e.name]);
+    ws.columns.forEach((c: any, i: number) => (c.width = i === 2 ? 22 : i === HIST_COLS.length - 1 ? 30 : 13));
+    ws.views = [{ state: "frozen", ySplit: 1, xSplit: 3 }];
+    const help = wb.addWorksheet("Read me");
+    [["How to fill this file"], [""], ["One row per person per month, exactly as paid and as recorded in the books of account."],
+      ["Month: YYYY-MM, for example 2026-04. Emp code must match the code in the app; the name is only a check."],
+      ["Leave Gross pay or Net pay blank and the app works it out; if you fill them, the app checks them against the parts."],
+      ["Loan recovery is credited to the person's loan in the app (oldest loan first)."],
+      ["PF wages / ESI wages: fill if known; otherwise PF wages are taken as employee PF / 12% and ESI wages as gross pay when ESI was deducted."],
+      ["Importing a month locks it as finalised, with its deadlines marked as handled outside the app."],
+      ["Opening figures entered on the Salary TDS page for the same year are replaced by these months."]].forEach((r) => help.addRow(r));
+    help.getColumn(1).width = 120;
+    await saveFile(`Payroll_History_Template_${E.fyLabel(fy)}.xlsx`, new Blob([await wb.xlsx.writeBuffer()]));
+    return "";
+  }
+  if (p === "/api/history/import") {
+    requireAdmin();
+    const file = opts.form!.get("file") as File;
+    const commit = opts.form!.get("commit") === "1", replace = opts.form!.get("replace") === "1";
+    let rows: any[][];
+    if (/\.csv$/i.test(file.name)) rows = csvRows((await file.text()).replace(/^\uFEFF/, ""));
+    else {
+      const ExcelJS = await X.excel();
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(await file.arrayBuffer());
+      const ws = wb.worksheets.find((w: any) => /history/i.test(w.name)) || wb.worksheets[0];
+      rows = [];
+      ws.eachRow({ includeEmpty: false }, (r: any) => rows.push((r.values as any[]).slice(1).map((v: any) => (v && typeof v === "object" && "result" in v ? v.result : v && v.text ? v.text : v))));
+    }
+    const head = (rows[0] || []).map((h: any) => String(h ?? "").trim().toLowerCase());
+    const col: Record<string, number> = {};
+    for (const [k, label, ...alts] of HIST_COLS) {
+      const i = head.findIndex((h: string) => h === label.toLowerCase() || alts.includes(h) || h === k);
+      if (i >= 0) col[k] = i;
+    }
+    if (col.month === undefined || (col.emp_code === undefined && col.name === undefined)) throw err(422, "The first row must be the headings from the template (Month, Emp code, …). Download the template.");
+    const [emps, fin, runs, advs] = await Promise.all([employees(), finals(), runsAll(), list("adv")]);
+    const firstApp = Object.keys(runs).filter((x) => !fin[x]?.imported && !runs[x]?.imported).sort()[0] || "";
+    const norm = (s: string) => String(s || "").toLowerCase().replace(/[^a-z]/g, "");
+    const parsed: any[] = [], problems: string[] = [], warnings: string[] = [];
+    const seen = new Set<string>();
+    const n = (r: any[], k: string) => { const v = col[k] === undefined ? null : r[col[k]]; if (v === null || v === undefined || v === "") return null; const x = Number(String(v).replace(/[,\s₹]|Rs\.?/g, "")); return isNaN(x) ? NaN : x; };
+    rows.slice(1).forEach((r, idx) => {
+      const rn = idx + 2;
+      if (!r.some((v) => v !== null && v !== undefined && String(v).trim() !== "")) return;
+      let mon = r[col.month];
+      if (mon instanceof Date) mon = mon.toISOString().slice(0, 7);
+      mon = String(mon ?? "").trim();
+      const mm = /^(\d{4})-(\d{1,2})/.exec(mon);
+      if (!mm) { problems.push(`Row ${rn}: month "${mon}" should look like 2026-04.`); return; }
+      if (Number(mm[2]) < 1 || Number(mm[2]) > 12) { problems.push(`Row ${rn}: month "${mon}" should look like 2026-04.`); return; }
+      const month = `${mm[1]}-${mm[2].padStart(2, "0")}`;
+      const code = col.emp_code !== undefined ? String(r[col.emp_code] ?? "").trim().toUpperCase() : "";
+      const nm = col.name !== undefined ? String(r[col.name] ?? "").trim() : "";
+      const e = emps.find((x) => code && x.emp_code.toUpperCase() === code) || emps.find((x) => nm && norm(x.name) === norm(nm));
+      if (!e) { problems.push(`Row ${rn}: no person with code "${code}"${nm ? ` or name "${nm}"` : ""}.`); return; }
+      if (nm && norm(nm) !== norm(e.name) && code) warnings.push(`Row ${rn}: name "${nm}" differs from ${e.name} (${e.emp_code}); imported against ${e.emp_code}.`);
+      const key = month + "|" + e._id;
+      if (seen.has(key)) { problems.push(`Row ${rn}: ${e.name} appears twice for ${month}.`); return; }
+      seen.add(key);
+      if (firstApp && month >= firstApp) { problems.push(`Row ${rn}: ${monLabel(month + "-01")} is on or after ${monLabel(firstApp + "-01")}, the first month run in this app. Only earlier months can be loaded.`); return; }
+      if (runs[month] && !fin[month]?.imported) { problems.push(`Row ${rn}: ${monLabel(month + "-01")} is already run in the app; history can only be imported for months before that.`); return; }
+      if (fin[month]?.imported && !replace) { problems.push(`Row ${rn}: ${monLabel(month + "-01")} was imported before. Tick "Replace months already imported" to load it again.`); return; }
+      const v: any = {};
+      for (const [k] of HIST_COLS) if (!["month", "emp_code", "name", "remarks"].includes(k)) {
+        const x = n(r, k);
+        if (Number.isNaN(x)) { problems.push(`Row ${rn}: "${r[col[k]]}" in ${HIST_COLS.find((c) => c[0] === k)![1]} is not a number.`); return; }
+        v[k] = x;
+      }
+      const earn: Record<string, number> = Object.fromEntries(Object.entries({ BASIC: v.basic, DA: v.da, HRA: v.hra, CONVEYANCE: v.conveyance, SPECIAL: v.special, STAFF_WELFARE: v.staff_welfare,
+        OTHER: v.other, FEE: v.fee, STIPEND: v.stipend, REMUNERATION: v.remuneration }).filter(([, x]) => x).map(([k, x]) => [k, Number(x)]));
+      const parts = Object.values(earn).reduce((a: number, x: any) => a + x, 0) + (v.incentive || 0) + (v.arrears || 0);
+      let gross = v.gross;
+      if (gross === null) gross = parts;
+      else if (parts && Math.abs(gross - parts) > 1) warnings.push(`Row ${rn}: ${e.name} ${month}: gross Rs ${X.inr(gross)} but the parts add to Rs ${X.inr(parts)}.`);
+      const ded = (v.pf_employee || 0) + (v.esi_employee || 0) + (v.pt || 0) + (v.tds || 0) + (v.loan || 0) + (v.other_deductions || 0);
+      let net = v.net;
+      if (net === null) net = gross - ded;
+      else if (Math.abs(net - (gross - ded)) > 1) warnings.push(`Row ${rn}: ${e.name} ${month}: net Rs ${X.inr(net)} but gross less deductions is Rs ${X.inr(gross - ded)}.`);
+      if (e.doj > E.monthEnd(month + "-01")) warnings.push(`Row ${rn}: ${e.name} joined on ${fmtD(e.doj)}, after ${monLabel(month + "-01")}.`);
+      if (v.pf_employee && !e.pf_member) warnings.push(`Row ${rn}: ${e.name} has PF in ${month} but is not marked as a PF member in the app.`);
+      parsed.push({ month, e, v, earn, gross, net, ded, remarks: col.remarks !== undefined ? String(r[col.remarks] ?? "") : "" });
+    });
+    const months = Array.from(new Set(parsed.map((x) => x.month))).sort();
+    const summary = months.map((mm) => { const ls = parsed.filter((x) => x.month === mm); return { month: mm, people: ls.length, gross: ls.reduce((a, x) => a + x.gross, 0), net: ls.reduce((a, x) => a + x.net, 0),
+      tds: ls.reduce((a, x) => a + (x.v.tds || 0), 0), pf: ls.reduce((a, x) => a + (x.v.pf_employee || 0) + (x.v.pf_employer || 0), 0), esi: ls.reduce((a, x) => a + (x.v.esi_employee || 0) + (x.v.esi_employer || 0), 0),
+      pt: ls.reduce((a, x) => a + (x.v.pt || 0), 0) }; });
+    const fys = Array.from(new Set(months.map((mm) => E.fyStart(mm + "-01"))));
+    const openingsReplaced = emps.filter((e) => e.ytd_opening && fys.includes(e.ytd_opening.fy) && parsed.some((x) => x.e._id === e._id && E.fyStart(x.month + "-01") === e.ytd_opening.fy)).map((e) => e.name);
+    if (!commit || problems.length) return { committed: false, rows: parsed.length, months: summary, problems, warnings, openings_replaced: openingsReplaced };
+    // write
+    const balance: Record<string, number> = {};
+    const rec0 = advanceBalances({ advs, fin: Object.fromEntries(Object.entries(fin).filter(([k]) => !months.includes(k))) });
+    for (const a of advs) balance[a._id] = loanBase(a) - (rec0[a._id] || 0);
+    for (const mm of months) {
+      if (fin[mm]?.imported) for (const l of await list("flines", [["month", "==", mm]])) await delDoc(`flines/${l._id}`);
+      const recoveries: Record<string, number> = {};
+      const ls = parsed.filter((x) => x.month === mm);
+      for (const x of ls) {
+        const e = x.e, v = x.v, cal = E.daysInMonth(mm + "-01");
+        const alloc: any[] = [];
+        let left = v.loan || 0;
+        const loans = advs.filter((a: any) => a.employee_id === e._id && mkey(a.given_on) <= mm && (!a.opening_as_of || mkey(a.opening_as_of) <= mm))
+          .sort((p: any, q: any) => (p.given_on < q.given_on ? -1 : 1));
+        for (const a of loans) { if (left <= 0) break; const take = Math.min(left, Math.max(0, balance[a._id])); if (take > 0) { alloc.push({ advance_id: a._id, amount: take, balance_after: balance[a._id] - take }); balance[a._id] -= take; recoveries[a._id] = (recoveries[a._id] || 0) + take; left -= take; } }
+        if (left > 0.5) warnings.push(`${e.name} ${mm}: Rs ${X.inr(left)} recovered but no loan in the app to credit it to.`);
+        const paid = v.paid_days ?? cal - (v.lop_days || 0);
+        const line = { employee_id: e._id, category: e.category, monthly_ctc: 0, full_gross: x.gross, structure: x.earn, earned: x.earn, code_wages_full: 0, code_wages_addback: 0,
+          calendar_days: cal, service_days: cal, paid_days: paid, lop_days: v.lop_days ?? Math.max(0, cal - paid), lop_amount: 0, prorata_reduction: 0, statutory_share: 0,
+          incentive: v.incentive || 0, conveyance_actual: 0, arrears: v.arrears || 0, differential: 0, leave_encashment: 0, overtime: 0, reimbursement: 0, gross_pay: x.gross,
+          pf_wages: v.pf_wages ?? (v.pf_employee ? r0(v.pf_employee / 0.12) : 0), pf_employee: v.pf_employee || 0, pf_employer: v.pf_employer || 0,
+          esi_wages: v.esi_wages ?? (v.esi_employee ? x.gross : 0), esi_employee: v.esi_employee || 0, esi_employer: v.esi_employer || 0,
+          pt_gross: x.gross, pt: v.pt || 0, tds: v.tds || 0, tds_not_deducted: 0, advance_deduction: v.loan || 0, advance_allocation: alloc, advance_balance_after: 0,
+          other_deductions: v.other_deductions || 0, total_deductions: x.ded, net_pay: x.net, employer_cost: x.gross + (v.pf_employer || 0) + (v.esi_employer || 0),
+          attendance: { leave_availed: v.leave_days || 0, leave_balance_after: null, comp_closing: 0, lop_days: v.lop_days || 0, paid_days: paid, present_days: null },
+          errors: {}, warnings: [], source: "IMPORTED", remarks: x.remarks,
+          month: mm, fy: E.fyStart(mm + "-01"), emp_code: e.emp_code, name: e.name,
+          employee: { emp_code: e.emp_code, name: e.name, designation: e.designation || "", department: e.department || "", doj: e.doj, pan: e.pan || "", uan: e.uan || "", esi_ip: e.esi_ip || "",
+            ifsc: e.ifsc || "", bank_name: e.bank_name || "", bank_last4: (e.bank_account || "").slice(-4), article_course: e.article_course || "", article_start: e.article_start || null,
+            tds_rate: e.tds_rate ?? null, tds_mode: e.tds_mode ?? null } };
+        await setDoc(`flines/${lineId(mm, e._id)}`, line);
+      }
+      const net = ls.reduce((a, x) => a + x.net, 0), gross = ls.reduce((a, x) => a + x.gross, 0);
+      await setDoc(`final/${mm}`, { month: mm, finalized_at: nowIso(), finalized_by: me().id, net_total: net, gross_total: gross, employees: ls.length, recoveries, imported: true, source_file: file.name });
+      if (!runs[mm]) await setDoc(`runs/${mm}`, { month: mm, created_at: nowIso(), created_by: me().id, reopen_count: 0, inputs: {}, imported: true });
+    }
+    for (const e of emps) if (e.ytd_opening && fys.includes(e.ytd_opening.fy) && parsed.some((x) => x.e._id === e._id && E.fyStart(x.month + "-01") === e.ytd_opening.fy)) {
+      await updateDoc(`emp/${e._id}`, { ytd_opening: null });
+      await audit("update", "employee_tax", e._id, { ytd_opening_replaced_by_history: e.ytd_opening });
+    }
+    await audit("import", "payroll_history", null, { file: file.name, months, rows: parsed.length });
+    return { committed: true, rows: parsed.length, months: summary, problems, warnings, openings_replaced: openingsReplaced };
+  }
+  if ((m = R(/^\/history\/([^/]+)$/)) && method === "DELETE") {
+    requireAdmin();
+    const mm = m[1];
+    const f = await getDoc(`final/${mm}`);
+    if (!f?.imported) throw err(409, "Only an imported month can be removed here.");
+    const runs = await runsAll(), fz = await finals();
+    const later = Object.keys(runs).filter((x) => x > mm && !fz[x]?.imported && !runs[x]?.imported).sort()[0];
+    if (later) throw err(409, `${monLabel(later + "-01")} has already been run in the app, so ${monLabel(mm + "-01")} can't be removed. To correct it, load the file again with "Replace months already imported" ticked.`);
+    for (const l of await list("flines", [["month", "==", mm]])) await delDoc(`flines/${l._id}`);
+    await delDoc(`final/${mm}`); await delDoc(`runs/${mm}`);
+    await audit("delete", "payroll_history", mm, {});
+    return { ok: true };
+  }
+
+  // ================================================================== Attendo (Petpooja) attendance sync
+  // Accepts the rows of Attendo's Daily Punch Report (payroll.petpooja.com, POST /api/reports/daily_punch): one row per person with
+  // `code`, `name` and `day_<m>_<d>` cells holding "09:40 AM,06:47 PM" (punches), a word such as "Week Off", or null.
+  if (p === "/api/attendance/attendo" && method === "POST") {
+    requireWrite();
+    const rows: any[] = Array.isArray(b.rows) ? b.rows : [];
+    const from = String(b.from || ""), to = String(b.to || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) throw err(422, "Give the date range the Attendo report covers (from and to).");
+    if (!rows.length) throw err(422, "The Attendo report has no rows.");
+    const [emps, fin, holidays, settings] = await Promise.all([employees(), finals(), loadHolidays(), loadSettings()]);
+    const offs: number[] = attendanceRules(settings).weekly_offs;
+    const norm = (s: string) => String(s || "").toLowerCase().replace(/[^a-z]/g, "");
+    const today_ = today();
+    const out: any[] = [], unmatched: any[] = [], writes: Record<string, any> = {};
+    let daysSet = 0, absents = 0, kept = 0, locked = 0;
+    for (const r of rows) {
+      const code = String(r.code ?? r.employee_code ?? "").trim();
+      let e = emps.find((x) => x.attendo_id && String(x.attendo_id) === code);
+      let how = "Attendo ID";
+      if (!e) { e = emps.find((x) => norm(x.name) === norm(r.name)); how = "name"; }
+      if (!e && b.map?.[code]) { e = emps.find((x) => x._id === b.map[code]); how = "chosen"; }
+      if (!e) { unmatched.push({ code, name: r.name }); continue; }
+      if (out.some((x) => x.employee_id === e!._id)) { unmatched.push({ code, name: r.name, note: `also matches ${e.name}, who is already linked to another Attendo row` }); continue; }
+      const res = { employee_id: e._id, emp_code: e.emp_code, name: e.name, attendo_code: code, attendo_name: r.name, matched_by: how, present: 0, absent: 0, leave: 0, single_punch: 0, skipped_locked: 0, kept_manual: 0, notes: [] as string[] };
+      for (let d = from; d <= to; d = E.addDays(d, 1)) {
+        if (d < e.doj || (e.dol && d > e.dol) || d >= today_) continue;
+        const [, mo, dy] = d.split("-").map(Number);
+        const raw = r[`day_${mo}_${dy}`];
+        const mon = mkey(d), dd = d.slice(8);
+        if (fin[mon]) { if (raw) { res.skipped_locked++; locked++; } continue; }
+        const gid = `${mon}__${e._id}`;
+        writes[gid] ||= (await getDoc(`att/${gid}`)) || { month: mon, emp_id: e._id, days: {} };
+        const cur = writes[gid].days[dd];
+        if (cur && cur.src && !["ATTENDO", "CHECKIN", "IMPORT"].includes(cur.src)) { res.kept_manual++; kept++; continue; }
+        let rec: any = null;
+        const txt = raw == null ? "" : String(raw).trim();
+        const times = txt.match(/\d{1,2}:\d{2}\s*(?:AM|PM)?/gi) || [];
+        if (times.length) {
+          const conv = times.map((t) => { try { return pTime(t); } catch { return null; } }).filter(Boolean) as string[];
+          conv.sort();
+          rec = { i: conv[0], o: conv.length > 1 ? conv[conv.length - 1] : null, s: null };
+          if (conv.length === 1) res.single_punch++; else res.present++;
+        } else if (/week\s*off|holiday/i.test(txt)) {
+          continue;
+        } else if (/half/i.test(txt) && /leave/i.test(txt)) { rec = { s: "HALF_LEAVE" }; res.leave += 0.5; }
+        else if (/half/i.test(txt)) { rec = { s: "HALF_DAY" }; }
+        else if (/leave/i.test(txt)) { rec = { s: "LEAVE" }; res.leave++; }
+        else if (/present/i.test(txt)) { rec = { s: "PRESENT" }; res.present++; }
+        else if (!txt || /absent/i.test(txt)) {
+          if (offs.includes(E.weekday(d)) || holidays[d]) continue;
+          rec = { s: "ABSENT" }; res.absent++; absents++;
+        } else { res.notes.push(`${fmtD(d)}: "${txt.slice(0, 30)}" not understood, left as it was`); continue; }
+        writes[gid].days[dd] = { ...(cur || {}), i: rec.i ?? null, o: rec.o ?? null, s: rec.s ?? null, n: "From Attendo", src: "ATTENDO" };
+        daysSet++;
+      }
+      out.push(res);
+    }
+    if (b.apply) {
+      for (const [gid, doc] of Object.entries(writes)) await setDoc(`att/${gid}`, doc);
+      if (b.remember_ids !== false) for (const r of out) if (r.matched_by !== "Attendo ID" && r.attendo_code) await updateDoc(`emp/${r.employee_id}`, { attendo_id: r.attendo_code });
+      const log = { at: nowIso(), by: me().id, by_name: me().name, from, to, people: out.length, days: daysSet, unmatched: unmatched.length, via: b.via || "app" };
+      try { await setDoc("cfg/attendo_sync", log); } catch { /* HR logins can't write settings; the audit entry still records the pull */ }
+      await audit("import", "attendance", null, { source: "Attendo", from, to, people: out.length, days: daysSet, unmatched });
+    }
+    return { applied: !!b.apply, from, to, people: out, unmatched, days: daysSet, absents, kept_manual: kept, skipped_locked: locked };
+  }
+  if (p === "/api/attendance/attendo/status") return (await getDoc("cfg/attendo_sync")) || null;
+
   // ---- leave & adjustments
   if (p === "/api/leave/balances") {
     const mon = (q.get("month") || "").slice(0, 7) + "-01";
@@ -1085,12 +1398,16 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     const run = await getDoc(`runs/${cur}`);
     const byId = Object.fromEntries(emps.map((e) => [e._id, e]));
     return advs.sort((a: any, c: any) => (a.given_on < c.given_on ? 1 : -1)).map((a: any) => {
-      const recs = Object.entries(fin).filter(([, f]) => f.recoveries?.[a._id]).map(([mo, f]) => ({ month: mo + "-01", amount: Number(f.recoveries[a._id]) }))
+      const from = a.opening_as_of ? mkey(a.opening_as_of) : "";
+      const recs = Object.entries(fin).filter(([mo, f]) => f.recoveries?.[a._id] && mo >= from).map(([mo, f]) => ({ month: mo + "-01", amount: Number(f.recoveries[a._id]) }))
         .sort((x, y) => (x.month < y.month ? -1 : 1));
       const rec = recs.reduce((s, r) => s + r.amount, 0);
+      const base = loanBase(a);
       return { id: a._id, employee_id: a.employee_id, emp_code: byId[a.employee_id]?.emp_code || "?", name: byId[a.employee_id]?.name || "(deleted)",
         given_on: a.given_on, amount: Number(a.amount), installment: Number(a.installment), recovery_start: a.recovery_start, note: a.note || "",
-        balance: Number(a.amount) - rec, recoveries: recs, work_month: cur, run_open: !!run && !fin[cur],
+        opening_outstanding: a.opening_outstanding ?? null, opening_as_of: a.opening_as_of || null, recovered_before: a.opening_outstanding != null ? Number(a.amount) - Number(a.opening_outstanding) : 0,
+        interest_rate: Number(a.interest_rate || 0), purpose: a.purpose || "GENERAL",
+        balance: base - rec, recoveries: recs, work_month: cur, run_open: !!run && !fin[cur],
         month_override: run?.inputs?.[a.employee_id]?.advance_override ?? null };
     });
   }
@@ -1103,8 +1420,9 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     if (!(inst >= 0)) throw fieldsErr({ installment: "Enter the monthly instalment (0 to pause recovery)." });
     if (!b.given_on || !rs) throw err(422, "Enter the date given and the first recovery month.");
 
+    const extra = loanExtras(b, amount);
     const id = newId();
-    await setDoc(`adv/${id}`, { employee_id: b.employee_id, given_on: b.given_on, amount, installment: inst, recovery_start: rs, note: b.note || "", created_by: me().id, created_at: nowIso() });
+    await setDoc(`adv/${id}`, { employee_id: b.employee_id, given_on: b.given_on, amount, installment: inst, recovery_start: rs, note: b.note || "", ...extra, created_by: me().id, created_at: nowIso() });
     await audit("create", "advance", id, { employee_id: b.employee_id, amount, installment: inst, recovery_start: rs });
     return { ok: true };
   }
@@ -1113,21 +1431,51 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     const a = await getDoc(`adv/${m[1]}`);
     if (!a) throw err(404, "Loan not found.");
     const fin = await finals();
-    const recovered = Object.values(fin).reduce((t: number, f: any) => t + Number(f.recoveries?.[m![1]] || 0), 0);
+    const recovered = advanceBalances({ advs: [{ ...a, ...b, _id: m[1], opening_as_of: b.opening_as_of === undefined ? a.opening_as_of : b.opening_as_of }], fin })[m[1]] || 0;
     const f: Record<string, string> = {};
     const amount = b.amount === undefined ? Number(a.amount) : num(b.amount);
     const inst = b.installment === undefined ? Number(a.installment) : num(b.installment);
     if (!(amount > 0)) f.amount = "Enter the amount.";
-    else if (amount < recovered) f.amount = `Rs ${X.inr(recovered)} has already been recovered in finalised months; the amount can't be less than that.`;
+    const extra = loanExtras({ ...a, ...b }, amount);
+    const base_ = extra.opening_outstanding ?? amount;
+    if (amount > 0 && base_ < recovered) f.amount = `Rs ${X.inr(recovered)} has already been recovered in finalised months; the ${extra.opening_outstanding != null ? "opening outstanding" : "amount"} can't be less than that.`;
     if (!(inst >= 0)) f.installment = "Enter the monthly instalment (0 to pause recovery).";
     const rs_ = b.recovery_start ? E.monthStart(b.recovery_start) : a.recovery_start;
     if (Object.keys(f).length) throw fieldsErr(f);
-    const next = { ...a, amount, installment: inst, recovery_start: rs_, given_on: b.given_on || a.given_on, note: b.note ?? a.note ?? "",
+    const next = { ...a, ...extra, amount, installment: inst, recovery_start: rs_, given_on: b.given_on || a.given_on, note: b.note ?? a.note ?? "",
       updated_at: nowIso(), updated_by: me().id };
     await setDoc(`adv/${m[1]}`, next);
     await audit("update", "advance", m[1], { old: { amount: a.amount, installment: a.installment, recovery_start: a.recovery_start, given_on: a.given_on, note: a.note },
       new: { amount, installment: inst, recovery_start: rs_, given_on: next.given_on, note: next.note } });
     return { ok: true, recovered, balance: amount - recovered };
+  }
+  if ((m = R(/^\/advances\/([^/]+)\/schedule(\.xlsx)?$/))) {
+    const a = await getDoc(`adv/${m[1]}`);
+    if (!a) throw err(404, "Loan not found.");
+    const [fin, advs, settings, e] = await Promise.all([finals(), list("adv"), loadSettings(), getEmp(a.employee_id)]);
+    const cur = await currentWorkMonth();
+    const run = await getDoc(`runs/${cur}`);
+    const rec = advanceBalances({ advs, fin });
+    const aggregate = advs.filter((x: any) => x.employee_id === a.employee_id).reduce((t: number, x: any) => t + Math.max(0, loanBase(x) - (rec[x._id] || 0)), 0);
+    const perq = settings.tax?.loan_perquisite || { sbi_rate: null, threshold: 200000 };
+    const sch = loanSchedule({ ...a, _id: m[1] }, fin, { override: run?.inputs?.[a.employee_id]?.advance_override ?? null, overrideMonth: cur,
+      perq: { rate: perq.sbi_rate === null || perq.sbi_rate === "" ? null : Number(perq.sbi_rate), threshold: Number(perq.threshold ?? 200000) }, aggregate: Math.max(aggregate, loanBase(a)) });
+    const out = { employee: { name: e.name, emp_code: e.emp_code }, loan: { ...a, id: m[1] }, ...sch, aggregate_outstanding: aggregate,
+      sbi_rate: perq.sbi_rate ?? null, threshold: Number(perq.threshold ?? 200000), recovered_before: a.opening_outstanding != null ? Number(a.amount) - Number(a.opening_outstanding) : 0 };
+    if (!m[2]) return out;
+    const ExcelJS = await X.excel();
+    const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet("Loan schedule");
+    X.title(ws, (await loadSettings()).company, `Loan schedule: ${e.name} (${e.emp_code})`);
+    ws.addRow([]); ws.addRow([]);
+    ws.addRow(["Given on", fmtD(a.given_on), "", "Amount given", Number(a.amount)]);
+    if (a.opening_outstanding != null) ws.addRow(["Outstanding as on", fmtD(a.opening_as_of), "", "Opening outstanding", Number(a.opening_outstanding)]), ws.addRow(["", "", "", "Recovered before that", out.recovered_before]);
+    ws.addRow(["Monthly instalment", Number(a.installment), "", "Interest charged (% p.a.)", Number(a.interest_rate || 0)]);
+    ws.addRow([]);
+    const hr = ws.addRow([]); X.hdr(ws, hr.number, ["Month", "Opening balance", "Recovery", "Closing balance", "Status", "Perquisite value"]);
+    for (const r of sch.rows) { const rr = ws.addRow([monLabel(r.month + "-01"), r.opening, r.recovery, r.closing, r.status, r.perquisite || null]); [2, 3, 4, 6].forEach((c) => (rr.getCell(c).numFmt = X.MONEY_FMT)); }
+    ws.columns.forEach((c: any, i: number) => (c.width = [18, 16, 14, 16, 22, 16][i] || 14));
+    await saveFile(`Loan_Schedule_${e.emp_code}.xlsx`, new Blob([await wb.xlsx.writeBuffer()]));
+    return "";
   }
   if ((m = R(/^\/advances\/([^/]+)$/)) && method === "DELETE") {
     requireAdmin();
@@ -1285,7 +1633,9 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     const byId = Object.fromEntries(emps.map((e) => [e._id, e]));
     if (kind === "ecr.txt") {
       const pf = settings.pf || {};
-      const res = C.ecrText(lines, byId, { eps_wage_ceiling: num(pf.eps_wage_ceiling, 15000), edli_wage_ceiling: num(pf.edli_wage_ceiling, 15000), eps_rate: 8.33 });
+      // EPS and EDLI wages are capped at the statutory wage ceiling for the month (Rs 25,000 from 17-09-2026, S.O. 5109(E); Rs 15,000 before).
+      const ceil = Number(statOn(await loadStatutory(), E.monthEnd(mon + "-01")).pf_wage_ceiling);
+      const res = C.ecrText(lines, byId, { eps_wage_ceiling: num(pf.eps_wage_ceiling, ceil), edli_wage_ceiling: num(pf.edli_wage_ceiling, ceil), eps_rate: 8.33 });
       if (res.problems.length) throw new ApiError(422, "Fix these before making the ECR file:", undefined, res.problems);
       if (!res.rows.length) throw err(404, "No PF members were paid in this month.");
       await saveFile(`PF_ECR_${mon}.txt`, new Blob([res.text], { type: "text/plain" }));
@@ -1394,10 +1744,12 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     }
     for (const it of items) {
       const f = done[it.key];
-      it.status = f ? "DONE" : it.due < t ? "OVERDUE" : "DUE";
-      it.filed = f || null;
+      const imp = fin[it.month]?.imported && !f;
+      it.status = f || imp ? "DONE" : it.due < t ? "OVERDUE" : "DUE";
+      it.filed = f || (imp ? { paid_on: null, reference: "Handled before the app (imported month)" } : null);
       const end = f?.paid_on || t;
       let est = 0;
+      if (imp) { it.penalty_estimate = 0; continue; }
       if (end > it.due && it.amount > 0) {
         if (it.rate === "tds") est = Math.round(it.amount * 0.015 * monthsBetween(E.monthEnd(it.month + "-01"), end));
         if (it.rate === "pf" || it.rate === "esi") est = Math.round((it.amount * 0.12 * ((Date.parse(end) - Date.parse(it.due)) / 86400000)) / 365);

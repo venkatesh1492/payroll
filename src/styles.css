@@ -350,3 +350,22 @@ td.click { cursor: pointer; }
 @media (max-width: 640px) { .portal-main .grid { grid-template-columns: 1fr; } .facts { grid-template-columns: 1fr; } .facts dt { margin-top: 6px; } }
 td button, td .btn { padding: 6px 10px; font-size: 12.5px; }
 td button.ghost { padding: 6px 8px; }
+
+/* Attendo link, history import, loan schedule */
+.attendo { display: flex; align-items: center; gap: 14px; padding: 14px 18px; margin: 0 0 18px; border-radius: 14px; background: linear-gradient(100deg, #fff 0%, #fff7ef 100%); border: 1px solid rgba(194, 98, 45, .22); box-shadow: 0 6px 20px rgba(13, 27, 42, .05); }
+.attendo .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.attendo .grow b { color: var(--navy); }
+.attendo .grow span { font-size: 13px; color: var(--muted, #5c6b7a); }
+.attendo-mark { width: 40px; height: 40px; border-radius: 11px; background: var(--lux); color: var(--navy); display: grid; place-items: center; font: 700 19px/1 var(--serif); flex: none; box-shadow: 0 4px 12px rgba(194, 98, 45, .3); }
+@media (max-width: 720px) { .attendo { flex-wrap: wrap; } }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+.split > div { padding: 12px 14px; border-radius: 12px; background: #fbf8f2; border: 1px solid var(--line, #e7e1d5); display: flex; flex-direction: column; gap: 2px; }
+.split > div b { font: 600 22px/1.1 var(--serif); color: var(--navy); font-variant-numeric: tabular-nums; }
+.split > div span { font-size: 12px; color: var(--muted, #5c6b7a); }
+.steps { padding-left: 20px; line-height: 1.7; margin: 0 0 14px; }
+.steps li { margin-bottom: 8px; }
+.bookmarklet { display: inline-block; padding: 5px 12px; border-radius: 999px; background: var(--lux); color: var(--navy) !important; font-weight: 600; text-decoration: none; cursor: grab; box-shadow: 0 3px 10px rgba(194, 98, 45, .3); }
+.sched td.recovered { color: #2e7d4f; }
+.sched tr.past td { color: var(--muted, #5c6b7a); }
+.sched tr.now td { background: #fff4e8; font-weight: 600; }
+.hist-drop { border: 1.5px dashed rgba(194, 98, 45, .45); border-radius: 14px; padding: 22px; text-align: center; background: #fffaf4; }

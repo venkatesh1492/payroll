@@ -12,6 +12,7 @@ const P: Record<string, string> = {
   compliance: "M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6zM9 12l2 2 4-4",
   exits: "M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10",
   settings: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 3v2M12 19v2M4.2 7l1.8 1M18 16l1.8 1M4.2 17l1.8-1M18 8l1.8-1M3 12h2M19 12h2",
+  history: "M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 7v5l3 2",
   audit: "M5 4h14v16H5zM8 8h8M8 12h8M8 16h5",
 };
 export default function Icon({ name }: { name: keyof typeof P | string }) {

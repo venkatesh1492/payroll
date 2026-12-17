@@ -44,6 +44,7 @@ export type SalaryYear = {
   hra: number;            // projected HRA received
   pt: number;             // projected professional tax deducted
   months_in_year: number; // months of salary in the year (for HRA)
+  perquisites?: number;   // taxable value of perquisites for the year (e.g. interest-free or concessional loans)
 };
 
 export type TaxResult = {
@@ -72,13 +73,15 @@ export function hraExemption(y: SalaryYear, d: Declarations) {
 export function computeTax(regime: "NEW" | "OLD", y: SalaryYear, d: Declarations, cfg: TaxConfig): TaxResult {
   const R = regime === "NEW" ? cfg.new : cfg.old;
   const prev = Number(d.prev_employer_income || 0);
-  const gross = y.gross + prev;
+  const perq = Number(y.perquisites || 0);
+  const gross = y.gross + prev + perq;
   const hra = regime === "OLD" ? r0(hraExemption(y, d)) : 0;
   const std = Math.min(R.standard_deduction, Math.max(0, gross - hra));
   const ptd = R.pt_deductible ? y.pt : 0;
   const salary = Math.max(0, gross - hra - std - ptd);
   let ded = 0;
-  const lines: [string, number][] = [["Gross salary" + (prev ? " (incl. previous employer)" : ""), gross]];
+  const lines: [string, number][] = [["Gross salary" + (prev ? " (incl. previous employer)" : ""), gross - perq]];
+  if (perq) lines.push(["Add: Perquisite, interest-free or concessional loan", perq]);
   if (hra) lines.push(["Less: HRA exemption", -hra]);
   lines.push(["Less: Standard deduction", -std]);
   if (ptd) lines.push(["Less: Professional tax", -ptd]);

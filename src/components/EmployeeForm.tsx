@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, ApiError, rs } from "../api";
 import { errText, Field, useApp } from "../ui";
 
-const blank = {
+const blank = { attendo_id: "",
   emp_code: "", name: "", category: "EMPLOYEE", doj: "", dol: "", department: "", designation: "", email: "", phone: "",
   bank_name: "", bank_account: "", ifsc: "", pan: "", aadhaar: "", pf_member: "", pf_on_full_wages: false, uan: "",
   esi_ip: "", tds_rate: "", tds_mode: "DEDUCT", article_course: "", article_start: "", monthly_ctc: "", probation_end: "", shift_id: "", address: "",
@@ -85,6 +85,7 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
           {F("email", "Email", { type: "email" })}
           {F("phone", "Phone")}
           {F("address", "Address (for letters)")}
+          {F("attendo_id", "Attendo employee ID", { hint: "The ID in Attendo (Petpooja). Filled in on the first Attendo pull when the names match." })}
           {cat !== "PARTNER" && shifts.length > 0 && <Field label="Shift"><select value={f.shift_id || ""} onChange={set("shift_id")}><option value="">Default hours</option>
             {shifts.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.start}–{x.end})</option>)}</select></Field>}
           {!editing && F("monthly_ctc", amountLabel, { inputMode: "decimal" })}

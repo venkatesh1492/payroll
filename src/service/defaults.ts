@@ -10,6 +10,8 @@ export const DEFAULT_SETTINGS: any = {
   payroll: { pt_mode: "HALF_YEAR_END", probation_months: 3, block_on_incomplete_onboarding: false },
   tax: { ...DEFAULT_TAX, salary_tds: true, default_regime: "NEW",
     thresholds: { PROFESSIONAL: 50000, PARTNER: 20000 },
+    loan_perquisite: { sbi_rate: null as number | null, threshold: 200000,
+      note: "Income-tax Rules 2026, rule 15(5) Table IV: interest at the SBI rate (as on 1 April of the tax year, for the same purpose) less interest charged, on each month's maximum outstanding. Exempt if the employee's loans in aggregate do not exceed Rs 2,00,000, or for treatment of specified diseases." },
     threshold_note: "Annual thresholds: fees for professional services Rs 50,000; payments to partners Rs 20,000 (s.393, earlier s.194J / s.194T). Edit if the Finance Act changes them." },
   exit: { notice_divisor: 30, gratuity_days: 15, gratuity_month_days: 26, gratuity_ceiling: 2000000, gratuity_min_years: 5,
     four_years_240_days: true, bonus_pct: 8.33, bonus_eligibility_wages: 21000, bonus_calc_ceiling: 7000 },

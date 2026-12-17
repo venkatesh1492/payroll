@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AttendoPanel } from "../components/Attendo";
 import { api, ApiError, download, monthLabel, thisMonth } from "../api";
 import { errText, Field, Modal, useApp, useLoad } from "../ui";
 
@@ -18,6 +19,7 @@ export default function AttendancePage() {
   const [ot, setOt] = useState(false);
   const { isAdmin } = useApp();
   const fileRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { const f = () => att.reload(); addEventListener("attendo-applied", f); return () => removeEventListener("attendo-applied", f); }, [att.reload]);
 
   const days = useMemo(() => {
     const [y, m] = month.split("-").map(Number);
@@ -57,15 +59,16 @@ export default function AttendancePage() {
     <>
       {ot && <OvertimeDialog month={month} onClose={() => { setOt(false); att.reload(); }} />}
       <div className="head">
-        <div><h1>Attendance</h1><p>Import the biometric export, then fix anything shown in red. A day with only one punch blocks payroll until it is marked.</p></div>
+        <div><h1>Attendance</h1><p>Pull punches from Attendo, then fix anything shown in red. A day with only one punch blocks payroll until it is marked.</p></div>
         <div className="row">
           <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} style={{ width: 170 }} aria-label="Month" />
           {isAdmin && <button onClick={() => setOt(true)}>Overtime approvals</button>}
           <button onClick={() => download("/api/attendance/template.csv").catch((e) => toast(errText(e), true))}>Download template</button>
-          <button className="primary" onClick={() => fileRef.current?.click()}>Import CSV</button>
+          <button onClick={() => fileRef.current?.click()}>Import CSV</button>
           <input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
         </div>
       </div>
+      <AttendoPanel />
       {importErr && <div className="note err"><b>{importErr.msg}</b>{importErr.list && <ul>{importErr.list.slice(0, 30).map((x) => <li key={x}>{x}</li>)}</ul>}</div>}
       <p className="small muted">
         Key: <span className="P">✓</span> on time, <span className="late">minutes</span> late beyond grace, <span className="A">A</span> absent or no punch, <span className="L">L</span> paid leave, <span className="miss" style={{ padding: "0 4px" }}>!</span> one punch only. Shaded columns are weekly offs and holidays. Click any day to edit.
@@ -82,7 +85,8 @@ export default function AttendancePage() {
                   if (!inService) return <td key={d} className="off">–</td>;
                   const r = map.get(`${e.id}|${d}`);
                   const off = isOff(d);
-                  let cls = "c", txt = off ? "" : "A", title = d;
+                  const future = d >= new Date().toLocaleDateString("en-CA");
+                  let cls = "c", txt = off || future ? "" : "A", title = d;
                   if (r?.status) { txt = CODE[r.status]; cls += r.status.includes("LEAVE") ? " L" : r.status === "PRESENT" ? " P" : " A"; title += `: ${STATUS_LABEL[r.status]}`; }
                   else if (r && (!r.in_time || !r.out_time)) { txt = "!"; cls += " miss"; title += ": one punch only"; }
                   else if (r) {

@@ -327,7 +327,7 @@ with sync_playwright() as p:
     check("ECR: 4 members, 11 fields each", len(rows) == 4 and all(len(x) == 11 for x in rows), r["ecr2"])
     if rows:
         a = next(x for x in rows if x[0] == "101234567890")
-        check("ECR E001: EPF wages 21527 (Rs 25,000 ceiling), EPS/EDLI 15000, EE 2583, EPS 1250, ER diff 1333", a[1] == "ARUN KUMAR" and a[3:9] == ["21527", "15000", "15000", "2583", "1250", "1333"], a)
+        check("ECR E001: EPF/EPS/EDLI wages 21527 (Rs 25,000 ceiling), EE 2583, EPS 1793, ER diff 790", a[1] == "ARUN KUMAR" and a[3:9] == ["21527", "21527", "21527", "2583", "1793", "790"], a)
     es = r["esic2"] or {}
     if es.get("b64"):
         open("/tmp/esic.xlsx", "wb").write(base64.b64decode(es["b64"]))

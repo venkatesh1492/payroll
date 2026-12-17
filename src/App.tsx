@@ -1,3 +1,4 @@
+import { AttendoReceiver } from "./components/Attendo";
 import { useEffect, useState } from "react";
 import { MemoryRouter, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import Icon from "./components/Icon";
@@ -11,6 +12,7 @@ import People from "./pages/People";
 import EmployeePage from "./pages/EmployeePage";
 import AttendancePage from "./pages/Attendance";
 import PayrollPage from "./pages/Payroll";
+import HistoryPage from "./pages/History";
 import LeavePage from "./pages/Leave";
 import AdvancesPage from "./pages/Advances";
 import SettingsPage from "./pages/Settings";
@@ -87,6 +89,7 @@ function Shell() {
           {L("/leave", "leave", "Leave", c.leave)}
           {L("/claims", "claims", "Expense claims", c.claims)}
           {L("/advances", "advances", "Advances and loans")}
+          {isAdmin && L("/history", "history", "Earlier months")}
           <div className="group">People</div>
           {L("/people", "people", "People")}
           {L("/notices", "notice", "Noticeboard")}
@@ -104,12 +107,14 @@ function Shell() {
       </aside>
       <main className="main">
         {isAdmin && <ProbationPrompt />}
+        <AttendoReceiver />
         <Routes>
           <Route path="/" element={<Overview />} />
           <Route path="/people" element={<People />} />
           <Route path="/people/:id" element={<EmployeePage />} />
           <Route path="/attendance" element={<AttendancePage />} />
           <Route path="/payroll" element={<PayrollPage />} />
+          <Route path="/history" element={<HistoryPage />} />
           <Route path="/payroll/:month" element={<PayrollPage />} />
           <Route path="/leave" element={<LeavePage />} />
           <Route path="/advances" element={<AdvancesPage />} />

@@ -37,7 +37,7 @@ export default function CompliancePage() {
                   <td className="num">{it.amount ? rs(it.amount) : "–"}</td>
                   <td><span className={`tag ${cls}`}>{lbl}</span></td>
                   <td className="num">{it.penalty_estimate ? <span className="err-text">{rs(it.penalty_estimate)}</span> : "–"}</td>
-                  <td className="small">{it.filed ? <>{dmy(it.filed.paid_on)}{it.filed.reference && <> · {it.filed.reference}</>}</> : "–"}</td>
+                  <td className="small">{it.filed ? <>{it.filed.paid_on ? dmy(it.filed.paid_on) : ""}{it.filed.reference && <>{it.filed.paid_on ? " · " : ""}{it.filed.reference}</>}</> : "–"}</td>
                   {isAdmin && <td style={{ whiteSpace: "nowrap" }}>{it.filed
                     ? <button className="ghost" onClick={async () => { await api("/api/compliance/filings", { body: { key: it.key, undo: true } }); cal.reload(); }}>Undo</button>
                     : <button onClick={() => setMark(it)}>Mark done</button>}</td>}
