@@ -29,6 +29,10 @@ const SECTIONS: Record<string, { title: string; intro: string; fields: Def[] }> 
     { k: "annual_days", label: "Paid leave per year (days)", type: "num" }, { k: "eligibility_months", label: "Eligible after (months)", type: "num" },
     { k: "rounding", label: "Round pro-rata leave", type: "select", options: [["HALF", "To nearest half day"], ["WHOLE_NEAREST", "To nearest day"], ["WHOLE_DOWN", "Down to whole day"], ["NONE", "No rounding"]] },
     { k: "encash_divisor", label: "Encashment divisor (gross ÷)", type: "num" }, { k: "encash_month", label: "Encashment month (3 = March)", type: "num" }] },
+  overtime: { title: "Overtime", intro: "Code on Wages, 2019, s.27: work beyond normal hours is paid at not less than twice the normal rate of wages. Overtime is approved day by day from Attendance → Overtime approvals and paid in that month's payroll (no PF; ESI and PT apply).", fields: [
+    { k: "enabled", label: "Pay overtime", type: "bool" }, { k: "multiplier", label: "Rate (times the normal hourly rate)", type: "num" },
+    { k: "days_divisor", label: "Days in a month for the hourly rate", type: "num" }, { k: "hours_per_day", label: "Normal hours a day", type: "num" },
+    { k: "min_minutes", label: "Show stays longer than (minutes past shift end)", type: "num" }] },
   payroll: { title: "Payroll", intro: "", fields: [
     { k: "pt_mode", label: "Professional tax deduction", type: "select", options: [["HALF_YEAR_END", "Once, in September and March"], ["MONTHLY", "Monthly, trued up in September and March"]] },
     { k: "probation_months", label: "Probation (months) for new employees", type: "num", hint: "PF, ESI and PT are not deducted during probation (firm decision; see compliance notes)." },
@@ -41,7 +45,7 @@ export default function SettingsPage() {
   const [tab, setTab] = useState("company");
   if (error) return <div className="note err">{error}</div>;
   if (!data) return null;
-  const tabs = [...Object.entries(SECTIONS).map(([k, v]) => [k, v.title]), ["statutory", "Statutory rates"], ["components", "Pay components"], ["categories", "Categories"], ["holidays", "Holidays"], ["onboarding", "Onboarding checklist"], ["users", isStandalone() ? "Backup" : isServer() ? "Users and backup" : "Access"]];
+  const tabs = [...Object.entries(SECTIONS).map(([k, v]) => [k, v.title]), ["statutory", "Statutory rates"], ["components", "Pay components"], ["categories", "Categories"], ["holidays", "Holidays"], ["onboarding", "Onboarding checklist"], ["shifts", "Shifts and check-in"], ["claims", "Expense claims"], ["users", isStandalone() ? "Backup" : isServer() ? "Users and backup" : "Access"]];
   return (
     <>
       <div className="head"><div><h1>Settings</h1><p>Changes apply to months not yet finalised. Finalised months keep the figures they were calculated with.</p></div></div>
@@ -51,6 +55,9 @@ export default function SettingsPage() {
       {tab === "components" && <Components list={data.components} reload={reload} />}
       {tab === "categories" && <Categories list={data.categories} reload={reload} />}
       {tab === "holidays" && <Holidays list={data.holidays} reload={reload} />}
+      {tab === "company" && <Logo company={data.settings.company} reload={reload} />}
+      {tab === "shifts" && <><Shifts list={data.settings.shifts || []} att={data.settings.attendance} reload={reload} /><Checkin cfg={data.settings.checkin || {}} reload={reload} /></>}
+      {tab === "claims" && <ClaimSettings cfg={data.settings.claims} reload={reload} />}
       {tab === "onboarding" && <OnboardingTemplate list={data.settings.onboarding_template} reload={reload} />}
       {tab === "users" && (isStandalone() ? <Backup /> : isServer() ? <><ServerUsers /><ServerBackup /></> : <Users />)}
     </>
@@ -240,7 +247,7 @@ function Backup() {
   );
 }
 
-type SUser = { id: string; email: string; name: string; role: "ADMIN" | "HR"; active: boolean; locked: boolean };
+type SUser = { id: string; email: string; name: string; role: "ADMIN" | "HR" | "EMPLOYEE"; active: boolean; locked: boolean };
 
 function ServerUsers() {
   const { toast, ask } = useApp();
@@ -264,9 +271,9 @@ function ServerUsers() {
             <td>{u.name}{u.id === me().id && <span className="muted"> (you)</span>}</td>
             <td>{u.email}</td>
             <td>
-              <select value={u.role} disabled={u.id === me().id} onChange={(e) => patch(u, { role: e.target.value }, "Role changed")}>
+              {u.role === "EMPLOYEE" ? "Employee (portal)" : <select value={u.role} disabled={u.id === me().id} onChange={(e) => patch(u, { role: e.target.value }, "Role changed")}>
                 <option value="ADMIN">Admin</option><option value="HR">HR</option>
-              </select>
+              </select>}
             </td>
             <td>{!u.active ? <span className="tag err">Access removed</span> : u.locked ? <span className="tag warn">Locked for 15 min</span> : <span className="tag ok">Active</span>}</td>
             <td style={{ whiteSpace: "nowrap" }}>
@@ -374,6 +381,80 @@ function Users() {
         </tbody>
       </table></div>
       <p className="small muted">These limits are enforced by the app's database rules, not just hidden in the screens. Share only with people who should see salaries and bank details.</p>
+    </fieldset>
+  );
+}
+
+function Logo({ company, reload }: { company: any; reload: () => void }) {
+  const { toast } = useApp();
+  const put = async (body: any) => { try { await api("/api/settings/company", { method: "PUT", body }); reload(); toast("Saved"); } catch (e) { toast(errText(e), true); } };
+  return (
+    <fieldset style={{ maxWidth: 720, marginTop: 18 }}><legend>Logo</legend>
+      <p style={{ marginTop: 0 }} className="small muted">Shown at the top right of payslips, registers, letters and other PDFs. PNG or JPG under 300 KB.</p>
+      {company.logo && <img src={company.logo} alt="Current logo" style={{ maxHeight: 60, maxWidth: 200, display: "block", marginBottom: 10 }} />}
+      <div className="btnrow">
+        <input type="file" accept="image/png,image/jpeg" onChange={async (e) => {
+          const f = e.target.files?.[0]; if (!f) return;
+          const url: string = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(String(fr.result)); fr.readAsDataURL(f); });
+          const img = new Image(); img.onload = () => put({ logo: url, logo_w: img.naturalWidth, logo_h: img.naturalHeight }); img.src = url;
+        }} />
+        {company.logo && <button className="ghost" onClick={() => put({ logo: "", logo_w: 0, logo_h: 0 })}>Remove logo</button>}
+      </div>
+    </fieldset>
+  );
+}
+
+function Shifts({ list, att, reload }: { list: any[]; att: any; reload: () => void }) {
+  const { toast } = useApp();
+  const [rows, setRows] = useState<any[]>(list);
+  const save = async () => { try { await api("/api/settings/shifts", { method: "PUT", body: rows }); reload(); toast("Shifts saved"); } catch (e) { toast(errText(e), true); } };
+  return (
+    <fieldset style={{ maxWidth: 720 }}><legend>Shifts</legend>
+      <p style={{ marginTop: 0 }} className="small muted">Everyone works the default hours ({att.work_start} to {att.work_end}) unless a shift is chosen on their record. Lateness, early leaving and overtime are measured against their shift.</p>
+      <div className="tablewrap"><table><thead><tr><th>Name</th><th>Starts</th><th>Ends</th><th></th></tr></thead>
+        <tbody>{rows.map((r, i) => <tr key={r.id}>
+          <td><input value={r.name} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} /></td>
+          <td><input type="time" value={r.start} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, start: e.target.value } : x)))} /></td>
+          <td><input type="time" value={r.end} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, end: e.target.value } : x)))} /></td>
+          <td><button className="ghost" onClick={() => setRows(rows.filter((_, j) => j !== i))}>Remove</button></td></tr>)}
+          {!rows.length && <tr><td colSpan={4} className="muted">No shifts: everyone works the default hours.</td></tr>}</tbody></table></div>
+      <div className="btnrow" style={{ marginTop: 10 }}>
+        <button onClick={() => setRows([...rows, { id: Math.random().toString(36).slice(2, 10), name: "", start: att.work_start, end: att.work_end }])}>Add shift</button>
+        <button className="primary" onClick={save}>Save shifts</button></div>
+    </fieldset>
+  );
+}
+
+function Checkin({ cfg, reload }: { cfg: any; reload: () => void }) {
+  const { toast, ask } = useApp();
+  const act = async (fn: () => Promise<any>, done: string) => { try { await fn(); reload(); toast(done); } catch (e) { toast(errText(e), true); } };
+  return (
+    <fieldset style={{ maxWidth: 720, marginTop: 18 }}><legend>Office check-in by QR code</legend>
+      <p style={{ marginTop: 0 }}>Print the poster and put it up inside the office. Staff scan it with their phone when they arrive and leave; the first scan is the in-time and the last is the out-time, as recorded by the server clock (India time). They need a portal login.</p>
+      <p className="small muted">The code proves the phone saw the poster; it doesn't prove where the phone is. If the poster is photographed and shared, issue a new code: the old poster stops working at once.</p>
+      <p>Status: {cfg.enabled && cfg.code ? <span className="tag ok">On</span> : <span className="tag">Off</span>}{cfg.rotated_at ? <span className="small muted"> · code issued {dmy(cfg.rotated_at)}</span> : null}</p>
+      <div className="btnrow">
+        <button className="primary" onClick={async () => { if (cfg.code && !(await ask("Issue a new code? The current poster stops working."))) return; act(() => api("/api/checkin/rotate", { body: {} }), "New code issued. Print the new poster."); }}>{cfg.code ? "Issue a new code" : "Turn on check-in"}</button>
+        {cfg.code && <button onClick={() => act(() => api("/api/checkin/poster.pdf"), "Poster ready")}>Download poster (PDF)</button>}
+        {cfg.enabled && <button className="ghost" onClick={() => act(() => api("/api/settings/checkin", { method: "PUT", body: { enabled: false } }), "Check-in turned off")}>Turn off</button>}
+        {!cfg.enabled && cfg.code && <button onClick={() => act(() => api("/api/settings/checkin", { method: "PUT", body: { enabled: true } }), "Check-in turned on")}>Turn back on</button>}
+      </div>
+    </fieldset>
+  );
+}
+
+function ClaimSettings({ cfg, reload }: { cfg: any; reload: () => void }) {
+  const { toast } = useApp();
+  const [cats, setCats] = useState((cfg.categories || []).join("\n"));
+  const [kb, setKb] = useState(String(cfg.max_receipt_kb || 1500));
+  return (
+    <fieldset style={{ maxWidth: 600 }}><legend>Expense claims</legend>
+      <Field label="Categories (one per line)"><textarea rows={8} value={cats} onChange={(e) => setCats(e.target.value)} /></Field>
+      <Field label="Largest receipt (KB)" hint="100 to 2048"><input inputMode="numeric" value={kb} onChange={(e) => setKb(e.target.value)} /></Field>
+      <div className="actions"><button className="primary" onClick={async () => {
+        try { await api("/api/settings/claims", { method: "PUT", body: { categories: cats.split("\n").map((x: string) => x.trim()).filter(Boolean), max_receipt_kb: kb } }); reload(); toast("Saved"); }
+        catch (e) { toast(errText(e), true); }
+      }}>Save</button></div>
     </fieldset>
   );
 }

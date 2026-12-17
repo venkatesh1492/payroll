@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, download, monthLabel, rs } from "../api";
+import { api, dmy, download, monthLabel, rs } from "../api";
 import { errText, Field, Modal, useApp, useLoad } from "../ui";
 
 export default function TaxPage() {
@@ -9,14 +9,25 @@ export default function TaxPage() {
   const emps = useLoad<any[]>(() => api("/api/employees"));
   const [edit, setEdit] = useState<any>(null);
   const [open, setOpen] = useState<any>(null);
+  const subs = useLoad<any[]>(() => api("/api/tax/submissions"));
   const m = cmp.data?.month || "";
   return (
     <>
       <div className="head"><div><h1>Salary TDS</h1>
         <p>Tax on salary is worked out on the projected income for the whole tax year, less TDS already deducted, spread over the months left. Each person's regime, declarations and figures before this app are set here.</p></div></div>
-      <div className="grid" style={{ marginBottom: 12 }}>
+      <div className="grid" style={{ marginBottom: 12, alignItems: "end" }}>
         <Field label="Month"><input type="month" value={month || m} onChange={(e) => setMonth(e.target.value)} /></Field>
+        {isAdmin && <div><button onClick={async () => { toast("Preparing file…"); try { await download(`/api/reports/tax-computations.zip?month=${m}`); toast("File ready"); } catch (e) { toast(errText(e), true); } }}>All computations (ZIP)</button></div>}
       </div>
+      {(subs.data || []).filter((x) => x.status === "PENDING").length > 0 && <div className="panel" style={{ marginBottom: 16 }}>
+        <h3>Declarations sent from the portal</h3>
+        <p className="small muted">Check the proofs, then accept to use the declaration for TDS. Accepting replaces the person's regime and declarations.</p>
+        <div className="tablewrap"><table><thead><tr><th>Person</th><th>Sent</th><th>Regime</th><th className="num">80C</th><th className="num">80D</th><th className="num">Rent</th><th className="num">Home loan</th><th className="num">Previous employer</th><th></th></tr></thead>
+          <tbody>{(subs.data || []).filter((x) => x.status === "PENDING").map((x) => <tr key={x.id}><td>{x.emp_code} {x.name}</td><td>{dmy(x.submitted_at)}</td><td>{x.regime === "OLD" ? "Old" : "New"}</td>
+            <td className="num">{rs(x.decl.c80)}</td><td className="num">{rs(x.decl.d80)}</td><td className="num">{rs(x.decl.rent_paid_annual)}</td><td className="num">{rs(x.decl.home_loan_interest)}</td>
+            <td className="num">{rs(x.decl.prev_employer_income)} / TDS {rs(x.decl.prev_employer_tds)}</td>
+            <td>{isAdmin && <button onClick={async () => { try { await api(`/api/tax/submissions/${x.id}/accept`, { body: {} }); subs.reload(); cmp.reload(); emps.reload(); toast("Accepted"); } catch (e) { toast(errText(e), true); } }}>Accept</button>}</td></tr>)}</tbody></table></div>
+      </div>}
       {cmp.error && <div className="note err">{cmp.error}</div>}
       <div className="tablewrap"><table>
         <thead><tr><th>Code</th><th>Name</th><th>Regime</th><th className="num">Projected salary</th><th className="num">Tax (chosen)</th><th className="num">Tax (other regime)</th>

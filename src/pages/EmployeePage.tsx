@@ -4,6 +4,7 @@ import { api, dmy, rs, thisMonth } from "../api";
 import EmployeeForm from "../components/EmployeeForm";
 import { ProbationDialog } from "../components/ProbationPrompt";
 import { CATEGORY_LABEL, errText, Field, Modal, useApp, useLoad } from "../ui";
+import { Documents, Letters, PortalLogin } from "../components/PersonExtras";
 
 export default function EmployeePage() {
   const { id } = useParams();
@@ -18,7 +19,8 @@ export default function EmployeePage() {
   if (!e) return null;
   const tabs = [["details", "Details"], ["salary", e.category === "EMPLOYEE" ? "Salary" : "Fee / stipend"], ["onboarding", `Onboarding ${e.onboarding_done}/${e.onboarding_total}`]];
   if (e.category === "EMPLOYEE") tabs.push(["probation", "Probation"]);
-  tabs.push(["balances", "Opening balances"]);
+  tabs.push(["balances", "Opening balances"], ["letters", "Letters"], ["documents", "Documents"]);
+  if (isAdmin) tabs.push(["portal", "Portal login"]);
 
   return (
     <>
@@ -68,6 +70,9 @@ export default function EmployeePage() {
         </div>
       )}
       {tab === "balances" && <Balances e={e} />}
+      {tab === "letters" && <Letters e={e} />}
+      {tab === "documents" && <Documents e={e} />}
+      {tab === "portal" && <PortalLogin e={e} />}
 
       {edit && <Modal title={`Edit ${e.name}`} wide onClose={() => setEdit(false)}><EmployeeForm initial={e} onCancel={() => setEdit(false)} onSaved={(x) => { setEdit(false); setData(x); }} /></Modal>}
       {decide && <ProbationDialog emp={{ ...e, days_left: 0, current_ctc: e.current_ctc }} onDone={() => { setDecide(false); reload(); }} onLater={() => setDecide(false)} />}

@@ -18,8 +18,23 @@ import CompliancePage from "./pages/Compliance";
 import TaxPage from "./pages/Tax";
 import ExitsPage from "./pages/Exits";
 import ProbationPrompt from "./components/ProbationPrompt";
+import Portal, { VerifyPage } from "./pages/Portal";
+import ClaimsPage from "./pages/Claims";
+import NoticesPage from "./pages/Notices";
+
+const params = new URLSearchParams(location.search);
+const VERIFY_ID = params.get("verify");
+if (params.get("checkin")) {
+  try { sessionStorage.setItem("payroll-checkin", params.get("checkin")!); } catch { /* */ }
+  history.replaceState(null, "", location.pathname);
+}
 
 export default function App() {
+  if (VERIFY_ID) return <VerifyPage id={VERIFY_ID} />;
+  return <MainApp />;
+}
+
+function MainApp() {
   const [user, setUser] = useState<User | null>(null);
   const [fail, setFail] = useState("");
   const [signIn, setSignIn] = useState(false);
@@ -42,6 +57,8 @@ export default function App() {
       <div className="note warn" style={{ marginTop: 16, maxWidth: 640 }}>You have view-only access to this app, which can't read payroll data. Ask the owner to share it with you as a Contributor (HR) or an Editor (Admin).</div>
     </div>
   );
+  if (user.role === "EMPLOYEE") return <AppProvider user={user} setUser={setUser}><Portal /></AppProvider>;
+  try { sessionStorage.removeItem("payroll-checkin"); } catch { /* */ }
   return (
     <AppProvider user={user} setUser={setUser}>
       <MemoryRouter><Shell /></MemoryRouter>
@@ -62,6 +79,8 @@ function Shell() {
           <NavLink to="/attendance">Attendance</NavLink>
           <NavLink to="/leave">Leave</NavLink>
           <NavLink to="/advances">Advances</NavLink>
+          <NavLink to="/claims">Expense claims</NavLink>
+          <NavLink to="/notices">Noticeboard</NavLink>
           <NavLink to="/tax">Salary TDS</NavLink>
           <NavLink to="/compliance">Compliance</NavLink>
           {isAdmin && <NavLink to="/exits">Exits and arrears</NavLink>}
@@ -83,6 +102,8 @@ function Shell() {
           <Route path="/payroll/:month" element={<PayrollPage />} />
           <Route path="/leave" element={<LeavePage />} />
           <Route path="/advances" element={<AdvancesPage />} />
+          <Route path="/claims" element={<ClaimsPage />} />
+          <Route path="/notices" element={<NoticesPage />} />
           <Route path="/tax" element={<TaxPage />} />
           <Route path="/compliance" element={<CompliancePage />} />
           {isAdmin && <Route path="/exits" element={<ExitsPage />} />}

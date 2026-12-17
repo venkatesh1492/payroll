@@ -1,7 +1,7 @@
 import { ApiError } from "./errors";
 export { ApiError };
 
-export type User = { id: string; username: string; full_name: string; role: "ADMIN" | "HR"; active: boolean; view_only?: boolean };
+export type User = { id: string; username: string; full_name: string; role: "ADMIN" | "HR" | "EMPLOYEE"; active: boolean; view_only?: boolean };
 
 let serviceP: Promise<typeof import("./service/api")> | null = null;
 const service = () => (serviceP ||= import("./service/api"));

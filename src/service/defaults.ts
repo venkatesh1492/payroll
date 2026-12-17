@@ -13,6 +13,11 @@ export const DEFAULT_SETTINGS: any = {
     threshold_note: "Annual thresholds: fees for professional services Rs 50,000; payments to partners Rs 20,000 (s.393, earlier s.194J / s.194T). Edit if the Finance Act changes them." },
   exit: { notice_divisor: 30, gratuity_days: 15, gratuity_month_days: 26, gratuity_ceiling: 2000000, gratuity_min_years: 5,
     four_years_240_days: true, bonus_pct: 8.33, bonus_eligibility_wages: 21000, bonus_calc_ceiling: 7000 },
+  overtime: { enabled: false, multiplier: 2, days_divisor: 26, hours_per_day: 8, min_minutes: 30,
+    note: "Code on Wages, 2019, s.27: overtime beyond normal hours is paid at not less than twice the normal rate of wages. Hourly rate = monthly wages / days divisor / hours per day." },
+  shifts: [] as any[],
+  checkin: { enabled: false, code: "" },
+  claims: { categories: ["Travel", "Conveyance", "Food", "Client visit", "Office supplies", "Communication", "Other"], max_receipt_kb: 1500 },
   employer: { pf_code: "TN/MAS/3434141", esic_code: "", pt_number: "", tan: "" },
   onboarding_template: [
     "Appointment letter issued", "PAN collected", "Aadhaar collected", "Educational qualification certificates collected",
@@ -47,6 +52,7 @@ export const DEFAULT_COMPONENTS = [
   { code: "STIPEND", name: "Stipend", kind: "FIXED", pf: false, esi: false, pt: false, note: "CA / CMA articles." },
   { code: "INCENTIVE", name: "Incentive", kind: "VARIABLE", pf: false, esi: false, pt: false, note: "Spec: no PF / ESI / PT. Verify ESI treatment." },
   { code: "CONVEYANCE_ACTUAL", name: "Conveyance (actuals)", kind: "VARIABLE", pf: false, esi: false, pt: false, note: "Reimbursement at actuals." },
+  { code: "OVERTIME", name: "Overtime", kind: "VARIABLE", pf: false, esi: true, pt: true, note: "Overtime allowance is excluded from 'wages' (Code on Wages s.2(y)), so no PF; ESI contribution applies to overtime pay. Verify for your case." },
   { code: "LEAVE_ENCASHMENT", name: "Leave Encashment", kind: "VARIABLE", pf: false, esi: false, pt: true, note: "March payroll only." },
 ];
 

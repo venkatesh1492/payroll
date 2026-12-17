@@ -60,13 +60,17 @@ export type AttendanceRules = {
 };
 export type LeaveRules = { annual_days: number; eligibility_months: number; rounding: string; encash_divisor: number; encash_month: number };
 export type CategoryRule = { category: string; statutory: boolean; tds: boolean; leave: boolean; attendance: boolean; payslip_title: string };
-export type DayRecord = { day: string; in_time?: string | null; out_time?: string | null; status?: string | null };
+export type DayRecord = { day: string; in_time?: string | null; out_time?: string | null; status?: string | null; ot_minutes?: number };
 export type AdvanceDue = { advance_id: string; balance: number; installment: number };
 export type VariableInput = {
   incentive: number | null; conveyance_actual: number | null; arrears: number | null;
   arrears_pf?: boolean | null; arrears_esi?: boolean | null; arrears_pt?: boolean | null; advance_override?: number | null;
   /** Part of the arrears that is wages for PF (from the arrears calculator). Default: the whole arrears amount. */
   arrears_pf_base?: number | null;
+  /** Approved overtime for the month, already priced (twice the ordinary rate under the Code on Wages, s.27). */
+  overtime?: number | null;
+  /** Approved expense claims paid with this salary: added to net pay, not part of gross, PF, ESI, PT or TDS. */
+  reimbursement?: number | null;
 };
 export type Differential = { amount: number; pf: boolean | null; esi: boolean | null; pt: boolean | null };
 export type EmployeeSnapshot = {
@@ -273,7 +277,7 @@ export function evaluateAttendance(month: string, emp: EmployeeSnapshot, rules: 
       if (out <= i) { res.errors.push(`${d}: out-time is not after in-time.`); continue; }
       res.late_minutes += Math.max(0, i - startM);
       res.early_minutes += Math.max(0, endM - out);
-      res.comp_earned += Math.max(0, out - compM);
+      res.comp_earned += Math.max(0, out - compM - (rec.ot_minutes || 0));
     } else if (rec && (rec.in_time || rec.out_time)) res.missing_punch_days.push(d);
     else { res.unmarked_absent_days.push(d); absent.push([d, 1]); }
   }
@@ -315,7 +319,7 @@ export type PayLine = {
   employee_id: string; category: string; monthly_ctc: number; full_gross: number; structure: Record<string, number>;
   earned: Record<string, number>; code_wages_full: number; code_wages_addback: number; calendar_days: number; service_days: number;
   paid_days: number; lop_days: number; lop_amount: number; prorata_reduction: number; statutory_share: number;
-  incentive: number; conveyance_actual: number; arrears: number; differential: number; leave_encashment: number; gross_pay: number;
+  incentive: number; conveyance_actual: number; arrears: number; differential: number; leave_encashment: number; overtime: number; reimbursement: number; gross_pay: number;
   pf_wages: number; pf_employee: number; pf_employer: number; esi_wages: number; esi_employee: number; esi_employer: number;
   pt_gross: number; pt: number; tds: number; tds_not_deducted: number; advance_deduction: number; advance_allocation: { advance_id: string; amount: number; balance_after: number }[];
   advance_balance_after: number; total_deductions: number; net_pay: number; employer_cost: number;
@@ -374,6 +378,9 @@ export function computeMonth(inp: MonthInput): PayLine {
     ["CONVEYANCE_ACTUAL", r0(v.conveyance_actual ?? 0), fl("CONVEYANCE_ACTUAL")],
     ["ARREARS", r0(arrears), { pf: !!v.arrears_pf, esi: !!v.arrears_esi, pt: !!v.arrears_pt }],
   ];
+  const overtime = r0(v.overtime ?? 0);
+  if (overtime > 0) vars.push(["OVERTIME", overtime, inp.variable_flags.OVERTIME || { pf: false, esi: true, pt: true }]);
+  const reimbursement = r0(v.reimbursement ?? 0);
   let differential = 0;
   if (inp.differential) {
     const d = inp.differential;
@@ -445,14 +452,14 @@ export function computeMonth(inp: MonthInput): PayLine {
     rem -= take;
   }
   const totalDed = preAdv + dueAdv;
-  const net = grossPay - totalDed;
+  const net = grossPay - totalDed + reimbursement;
   if (net < 0) err("net_pay", "Net pay is negative - reduce the advance recovery or check inputs.");
 
   return {
     employee_id: emp.id, category: emp.category, monthly_ctc: ctc, full_gross: st.gross, structure: st.components, earned,
     code_wages_full: st.code_wages, code_wages_addback: st.addback, calendar_days: cal, service_days: att.service_days,
     paid_days: att.paid_days, lop_days: att.lop_days, lop_amount: lopAmount, prorata_reduction: prorata, statutory_share: share,
-    incentive: vars[0][1], conveyance_actual: vars[1][1], arrears: vars[2][1], differential, leave_encashment: encash, gross_pay: grossPay,
+    incentive: vars[0][1], conveyance_actual: vars[1][1], arrears: vars[2][1], differential, leave_encashment: encash, overtime, reimbursement, gross_pay: grossPay,
     pf_wages: pfWages, pf_employee: pfEmp, pf_employer: pfEr, esi_wages: esiWages, esi_employee: esiEmp, esi_employer: esiEr,
     pt_gross: ptGross, pt, tds, tds_not_deducted: tdsNotDeducted, advance_deduction: dueAdv, advance_allocation: allocation, advance_balance_after: totalBal - dueAdv,
     total_deductions: totalDed, net_pay: net, employer_cost: grossPay + pfEr + esiEr,

@@ -152,6 +152,69 @@ async () => {
   r.fnfSave = await A("/api/fnf", { body: { employee_id: ids.E002, last_day: "2026-12-31", reason: "RESIGNATION", leave_days: 10, notice_shortfall_days: 5 } });
   r.fnfList = (await A("/api/fnf")).length;
   r.fnfPdf = await fetchFile(`/api/fnf/${ids.E002}/statement.pdf`);
+  // ---- Phase 2 (admin side)
+  const fdOf = (csv, commit) => { const fd = new FormData(); fd.append("file", new File([csv], "p.csv", { type: "text/csv" })); if (commit) fd.append("commit", "1"); return fd; };
+  const csvBad = "emp_code,name,category,doj,pan,bank_name,bank_account,ifsc,monthly_ctc,pf_member\nE001,Dup Code,EMPLOYEE,2026-12-01,ABCPD1234E,HDFC Bank,50100123456781,HDFC0001234,20000,N\nN002,No Pan,EMPLOYEE,2026-12-01,BADPAN,HDFC Bank,50100123456782,HDFC0001234,20000,N\n";
+  r.impBad = await A("/api/employees/import", { form: fdOf(csvBad, false) });
+  const csvOk = "emp_code,name,category,doj,pan,bank_name,bank_account,ifsc,monthly_ctc,pf_member,designation\nN101,New One,EMPLOYEE,2026-12-01,ABCPN1234E,HDFC Bank,50100123456783,HDFC0001234,20000,N,Executive\nN102,New Two,PROFESSIONAL,2026-12-01,ABCPN1235E,HDFC Bank,50100123456784,HDFC0001234,30000,,Consultant\n";
+  r.impOk = await A("/api/employees/import", { form: fdOf(csvOk, true) });
+  r.empCount = (await A("/api/employees")).length;
+  r.bulkPrev = await A("/api/revisions/bulk", { body: { effective_from: "2027-01-01", reason: "Annual increment", percent: 10, rows: [{ employee_id: ids.E003 }, { employee_id: ids.E004, monthly_ctc: 30000 }] } });
+  r.bulkDo = await A("/api/revisions/bulk", { body: { effective_from: "2027-01-01", reason: "Annual increment", percent: 10, rows: [{ employee_id: ids.E003 }, { employee_id: ids.E004, monthly_ctc: 30000 }], commit: true } });
+  r.e3revs = (await A(`/api/employees/${ids.E003}`)).revisions.map((x) => [x.effective_from, x.monthly_ctc]);
+  r.bulkConfirmEmpty = await tryErr(() => A("/api/probation/bulk-confirm", { body: { employee_ids: [] } }));
+  const before3 = (await A("/api/payroll/runs/2026-12/compute", { method: "POST" })).rows.find((x) => x.emp_code === "E003").line;
+  const cl = await A("/api/claims", { body: { employee_id: ids.E003, date: "2026-12-05", amount: 1200, category: "Travel", description: "Client visit auto fare", receipt: { name: "r.pdf", type: "application/pdf", b64: btoa("%PDF-1.4 test receipt") } } });
+  r.claimBadReject = await tryErr(() => A(`/api/claims/${cl.id}/decide`, { body: { decision: "REJECT", note: "" } }));
+  await A(`/api/claims/${cl.id}/decide`, { body: { decision: "APPROVE", approved_amount: 1000 } });
+  r.claimRow = (await A("/api/claims")).find((x) => x.id === cl.id);
+  const after3 = (await A("/api/payroll/runs/2026-12/compute", { method: "POST" })).rows.find((x) => x.emp_code === "E003").line;
+  r.reimb = [after3.reimbursement, after3.net_pay - before3.net_pay, after3.gross_pay - before3.gross_pay, after3.tds - before3.tds];
+  r.receipt = await fetchFile(`/api/claims/${cl.id}/receipt`);
+  await A("/api/settings/overtime", { method: "PUT", body: { enabled: true } });
+  r.otBadMult = await tryErr(() => A("/api/settings/overtime", { method: "PUT", body: { multiplier: 1.5 } }));
+  await A("/api/attendance", { method: "PUT", body: { employee_id: ids.E004, day: "2026-12-02", in_time: "09:30", out_time: "20:30" } });
+  r.otList = (await A("/api/overtime?month=2026-12")).rows.filter((x) => x.emp_code === "E004").map((x) => [x.day, x.extra_minutes, x.status]);
+  await A("/api/overtime/decide", { body: { employee_id: ids.E004, day: "2026-12-02", decision: "APPROVE", minutes: 120 } });
+  const l4 = (await A("/api/payroll/runs/2026-12/compute", { method: "POST" })).rows.find((x) => x.emp_code === "E004").line;
+  r.ot = [l4.overtime, Math.round(l4.code_wages_full / 26 / 8 * 2 * 2), l4.attendance.comp_earned];
+  r.shiftBad = await tryErr(() => A("/api/settings/shifts", { method: "PUT", body: [{ id: "s1", name: "Night", start: "22:00", end: "06:00" }] }));
+  await A("/api/settings/shifts", { method: "PUT", body: [{ id: "s1", name: "Late", start: "11:00", end: "20:00" }] });
+  { const e4 = await A(`/api/employees/${ids.E004}`); await A(`/api/employees/${ids.E004}`, { method: "PUT", body: { ...e4, shift_id: "s1" } }); }
+  r.otShift = (await A("/api/overtime?month=2026-12")).rows.filter((x) => x.emp_code === "E004" && x.day === "2026-12-02").map((x) => [x.shift_end, x.extra_minutes]);
+  const lr = await A("/api/leave/requests", { body: { employee_id: ids.E003, from: "2026-12-07", to: "2026-12-08", reason: "Family function" } });
+  await A(`/api/leave/requests/${lr.id}/decide`, { body: { decision: "APPROVE" } });
+  r.leaveAtt = (await A(`/api/attendance?month=2026-12&employee_id=${ids.E003}`)).filter((x) => x.day >= "2026-12-07" && x.day <= "2026-12-08").map((x) => x.status);
+  r.leaveReq = (await A("/api/leave/requests")).find((x) => x.id === lr.id);
+  r.tcal = (await A("/api/calendar?month=2026-12")).people.find((p) => p.emp_code === "E003").days["07"];
+  await A(`/api/leave/requests/${lr.id}/decide`, { body: { decision: "CANCEL" } });
+  r.leaveAfterCancel = (await A(`/api/attendance?month=2026-12&employee_id=${ids.E003}`)).filter((x) => x.day === "2026-12-07").map((x) => x.status);
+  await A("/api/notices", { body: { title: "Office closed on 25 Dec", body: "Christmas holiday.", pinned: true } });
+  r.notices = (await A("/api/notices")).length;
+  await A("/api/documents", { body: { employee_id: ids.E001, title: "Degree certificate", file: { name: "deg.pdf", type: "application/pdf", b64: btoa("%PDF-1.4 degree") } } });
+  r.docBadType = await tryErr(() => A("/api/documents", { body: { employee_id: ids.E001, file: { name: "x.exe", type: "application/x-msdownload", b64: btoa("MZ") } } }));
+  const docs = await A(`/api/documents?employee_id=${ids.E001}`);
+  r.docDl = await fetchFile(`/api/documents/${docs[0].id}`);
+  const dr = await A("/api/letters/draft", { body: { type: "EXPERIENCE", employee_id: ids.E001 } });
+  r.draftHasPh = dr.placeholders;
+  r.issuePh = await tryErr(() => A("/api/letters", { body: { type: "EXPERIENCE", employee_id: ids.E001, body: dr.body, subject: dr.subject, signatory: "A Partner" } }));
+  const fixed = dr.body.replace(/\[[^\]]+\]/g, (m) => m === "[he/she]" ? "he" : m === "[his/her]" ? "his" : "handled statutory audits with care");
+  const lt = await A("/api/letters", { body: { type: "EXPERIENCE", employee_id: ids.E001, body: fixed, subject: dr.subject, signatory: "A Partner", signatory_title: "Partner" } });
+  r.letterRef = lt.ref_no;
+  r.letterPdf = await fetchFile(`/api/letters/${lt.id}/pdf`);
+  await A(`/api/letters/${lt.id}/revoke`, { body: { reason: "Issued in error" } });
+  r.letterStatus = (await A(`/api/letters?employee_id=${ids.E001}`))[0].status;
+  r.salCert = (await A("/api/letters/draft", { body: { type: "SALARY_CERTIFICATE", employee_id: ids.E001 } })).body.includes("November 2026");
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  await A("/api/settings/company", { method: "PUT", body: { logo: png, logo_w: 1, logo_h: 1 } });
+  r.zip = await fetchFile("/api/payroll/runs/2026-11/payslips.zip");
+  r.zipDraft = await fetchFile("/api/payroll/runs/2026-12/payslips.zip");
+  r.taxZip = await fetchFile("/api/reports/tax-computations.zip?month=2026-12");
+  r.auditCsv = await (async () => { await A("/api/audit.csv"); return (await window.__lastDownload.blob.text()).split("\n").length; })();
+  r.auditPdf = await fetchFile("/api/audit.pdf");
+  await A("/api/checkin/rotate", { body: {} });
+  r.poster = await fetchFile("/api/checkin/poster.pdf");
+  r.portalLocal = await A("/api/portal/users");
   r.leave = (await A("/api/leave/balances?month=2026-12")).map((x) => [x.emp_code, x.balance]);
   r.audit = (await A("/api/audit")).length;
   r.ids = ids;
@@ -265,6 +328,38 @@ with sync_playwright() as p:
     check("F&F E002: leave encashment and notice recovery", "Leave encashment" in labels and any("notice" in l for l in labels), labels)
     check("F&F saved and listed", r["fnfList"] == 1 and r["fnfSave"]["last_day"] == "2026-12-31", r["fnfSave"])
     check("F&F statement PDF", (r["fnfPdf"] or {}).get("size", 0) > 2000, r["fnfPdf"])
+    # ---- Phase 2 admin side
+    check("import: bad rows reported, nothing added", r["impBad"]["bad"] == 2 and not r["impBad"]["committed"], r["impBad"])
+    check("import: 2 added", r["impOk"]["committed"] and r["impOk"]["ok"] == 2, r["impOk"])
+    pl = {x["emp_code"]: x for x in r["bulkPrev"]["plan"]}
+    check("bulk revision preview: +10% and fixed CTC", pl["E004"]["revised"] == 30000 and pl["E003"]["revised"] == round(pl["E003"]["current"] * 1.1), pl)
+    check("bulk revision saved", ["2027-01-01", pl["E003"]["revised"]] in [list(x) for x in r["e3revs"]], r["e3revs"])
+    check("bulk confirm needs people", r["bulkConfirmEmpty"] == 422)
+    check("claim reject needs a note", r["claimBadReject"] == 422)
+    check("claim approved for Dec payroll", r["claimRow"]["status"] == "APPROVED" and r["claimRow"]["pay_month"] == "2026-12" and r["claimRow"]["approved_amount"] == 1000, r["claimRow"])
+    check("reimbursement: +1000 net, gross and TDS unchanged", r["reimb"] == [1000, 1000, 0, 0], r["reimb"])
+    check("receipt download", (r["receipt"] or {}).get("size", 0) > 10, r["receipt"])
+    check("overtime multiplier below 2 refused", r["otBadMult"] == 422)
+    check("overtime candidate 120 min", ["2026-12-02", 120, "PENDING"] in [list(x) for x in r["otList"]], r["otList"])
+    check("overtime paid at 2x wages/26/8, no comp minutes for paid OT", r["ot"][0] == r["ot"][1] and r["ot"][0] > 0 and r["ot"][2] == 0, r["ot"])
+    check("night shift refused", r["shiftBad"] == 422)
+    check("shift end used for overtime", r["otShift"] == [["20:00", 30]], r["otShift"])
+    check("approved leave marks attendance", r["leaveAtt"] == ["LEAVE", "LEAVE"] and r["leaveReq"]["days"] == 2, [r["leaveAtt"], r["leaveReq"]])
+    check("team calendar shows leave", r["tcal"] == "LEAVE", r["tcal"])
+    check("cancelled leave cleared", r["leaveAfterCancel"] in ([], [None]), r["leaveAfterCancel"])
+    check("notice published", r["notices"] == 1)
+    check("document stored and downloaded", (r["docDl"] or {}).get("size", 0) > 5 and r["docBadType"] == 422, [r["docDl"], r["docBadType"]])
+    check("letter draft flags placeholders; issue refused until filled", r["draftHasPh"] and r["issuePh"] == 422, [r["draftHasPh"], r["issuePh"]])
+    check("letter issued with reference and PDF", r["letterRef"].startswith("SVTVP/HR/EXP/") and (r["letterPdf"] or {}).get("size", 0) > 5000, [r["letterRef"], r["letterPdf"]])
+    check("letter revoked", r["letterStatus"] == "REVOKED")
+    check("salary certificate lists finalised months", r["salCert"])
+    check("payslips ZIP for a finalised month", (r["zip"] or {}).get("size", 0) > 5000, r["zip"])
+    check("payslips ZIP refused for a draft month", (r["zipDraft"] or {}).get("err") == 409, r["zipDraft"])
+    check("tax computations ZIP", (r["taxZip"] or {}).get("size", 0) > 3000, r["taxZip"])
+    check("audit CSV has many rows", r["auditCsv"] > 30, r["auditCsv"])
+    check("audit PDF", (r["auditPdf"] or {}).get("size", 0) > 3000, r["auditPdf"])
+    check("check-in poster", (r["poster"] or {}).get("size", 0) > 3000, r["poster"])
+    check("portal logins only on the hosted app", r["portalLocal"]["available"] is bool(SERVER), r["portalLocal"])
     check("no page errors", not errors, errors[:3])
     json.dump(r["ids"], open("/tmp/ids.json", "w")); json.dump({k: v for k, v in r.items() if k not in ("f149",)}, open("/tmp/e2e_r.json", "w"), default=str)
     # HR role cannot do admin actions

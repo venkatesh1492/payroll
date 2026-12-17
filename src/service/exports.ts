@@ -42,9 +42,9 @@ export const REGISTER_COLS: [string, (r: any) => any, boolean][] = [
   ["Paid Days", (r) => Number(r.line.paid_days), false], ["CTC", (r) => r.line.monthly_ctc, true],
   ["Basic", (r) => E(r, "BASIC") + E(r, "FEE") + E(r, "STIPEND") + E(r, "REMUNERATION"), true], ["DA", (r) => E(r, "DA"), true], ["HRA", (r) => E(r, "HRA"), true],
   ["Allowances", (r) => E(r, "CONVEYANCE") + E(r, "SPECIAL") + E(r, "STAFF_WELFARE") + E(r, "OTHER") + r.line.conveyance_actual + r.line.leave_encashment, true],
-  ["Incentives", (r) => r.line.incentive, true], ["Arrears", (r) => r.line.arrears + r.line.differential, true],
+  ["Incentives", (r) => r.line.incentive + Number(r.line.overtime || 0), true], ["Arrears", (r) => r.line.arrears + r.line.differential, true],
   ["PF", (r) => r.line.pf_employee, true], ["ESI", (r) => r.line.esi_employee, true], ["PT", (r) => r.line.pt, true], ["TDS", (r) => r.line.tds, true],
-  ["LOP", (r) => r.line.lop_amount, true], ["Advance Deduction", (r) => r.line.advance_deduction, true], ["Net Salary", (r) => r.line.net_pay, true],
+  ["LOP", (r) => r.line.lop_amount, true], ["Advance Deduction", (r) => r.line.advance_deduction, true], ["Reimbursement", (r) => Number(r.line.reimbursement || 0), true], ["Net Salary", (r) => r.line.net_pay, true],
 ];
 
 export async function excel() { return (await import("exceljs")).default; }
@@ -192,6 +192,12 @@ export function footer(doc: any, draft: boolean) {
   }
 }
 export function heading(doc: any, company: any, t: string, x: number) {
+  if (company?.logo && company.logo_w && company.logo_h) {
+    const w = doc.internal.pageSize.getWidth();
+    let lw = 30, lh = (company.logo_h / company.logo_w) * 30;
+    if (lh > 16) { lh = 16; lw = (company.logo_w / company.logo_h) * 16; }
+    try { doc.addImage(company.logo, company.logo.startsWith("data:image/png") ? "PNG" : "JPEG", w - x - lw, 8, lw, lh); } catch { /* bad image: skip */ }
+  }
   doc.setFont("Playfair", "bold"); doc.setFontSize(15); doc.setTextColor(13, 27, 42);
   doc.text(company?.name || "Company name not set", x, 16);
   doc.setFont("Inter", "normal"); doc.setFontSize(8); doc.setTextColor(85, 85, 85);
@@ -249,7 +255,7 @@ export async function pdfPayslips(month: string, rows: any[], company: any, draf
       columnStyles: { 0: { font: "InterSemi", textColor: navy, cellWidth: 30 }, 1: { cellWidth: 55 }, 2: { font: "InterSemi", textColor: navy, cellWidth: 30 } },
       tableLineColor: gold, tableLineWidth: 0.3 });
     const earn: [string, number][] = EARN.filter(([k]) => Number(l.earned?.[k] || 0)).map(([k, lbl]) => [lbl, Number(l.earned[k])]);
-    for (const [k, lbl] of [["incentive", "Incentive"], ["conveyance_actual", "Conveyance (actuals)"], ["arrears", "Arrears"], ["differential", "Probation Differential"], ["leave_encashment", "Leave Encashment"]])
+    for (const [k, lbl] of [["incentive", "Incentive"], ["conveyance_actual", "Conveyance (actuals)"], ["arrears", "Arrears"], ["differential", "Probation Differential"], ["leave_encashment", "Leave Encashment"], ["overtime", "Overtime"]])
       if (Number(l[k])) earn.push([lbl, Number(l[k])]);
     const ded: [string, number][] = ([["pf_employee", "Provident Fund"], ["esi_employee", "ESI"], ["pt", "Professional Tax"], ["tds", "TDS"], ["advance_deduction", "Salary Advance Recovery"]] as [string, string][])
       .filter(([k]) => Number(l[k])).map(([k, lbl]) => [lbl, Number(l[k])]);

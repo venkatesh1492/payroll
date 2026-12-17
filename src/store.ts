@@ -13,7 +13,7 @@ type DB = any;
 
 let db: DB | null = null;
 let userCap: any = null;
-export type Identity = { id: string; name: string; role: "ADMIN" | "HR" | "VIEW"; mock: boolean; server?: boolean; email?: string };
+export type Identity = { id: string; name: string; role: "ADMIN" | "HR" | "VIEW" | "EMPLOYEE"; mock: boolean; server?: boolean; email?: string };
 let identity: Identity | null = null;
 let downloadsCap: any = null;
 
@@ -25,7 +25,7 @@ export async function connect(): Promise<Identity> {
   const c = (window as any).claude;
   if (!c?.use && SERVER_MODE) {
     if (!getToken()) throw new NeedSignIn("Sign in to continue.");
-    const r = await srv<{ user: { id: string; name: string; role: "ADMIN" | "HR"; email: string } }>("me");
+    const r = await srv<{ user: { id: string; name: string; role: "ADMIN" | "HR" | "EMPLOYEE"; email: string } }>("me");
     db = serverDb();
     identity = { id: r.user.id, name: r.user.name, role: r.user.role, mock: false, server: true, email: r.user.email };
     return identity;

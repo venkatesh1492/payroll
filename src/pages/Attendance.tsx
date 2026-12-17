@@ -15,6 +15,8 @@ export default function AttendancePage() {
   const st = useLoad<any>(() => api("/api/settings"));
   const [importErr, setImportErr] = useState<{ msg: string; list?: string[] } | null>(null);
   const [cell, setCell] = useState<any>(null);
+  const [ot, setOt] = useState(false);
+  const { isAdmin } = useApp();
   const fileRef = useRef<HTMLInputElement>(null);
 
   const days = useMemo(() => {
@@ -53,10 +55,12 @@ export default function AttendancePage() {
 
   return (
     <>
+      {ot && <OvertimeDialog month={month} onClose={() => { setOt(false); att.reload(); }} />}
       <div className="head">
         <div><h1>Attendance</h1><p>Import the biometric export, then fix anything shown in red. A day with only one punch blocks payroll until it is marked.</p></div>
         <div className="row">
           <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} style={{ width: 170 }} aria-label="Month" />
+          {isAdmin && <button onClick={() => setOt(true)}>Overtime approvals</button>}
           <button onClick={() => download("/api/attendance/template.csv").catch((e) => toast(errText(e), true))}>Download template</button>
           <button className="primary" onClick={() => fileRef.current?.click()}>Import CSV</button>
           <input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
@@ -134,6 +138,35 @@ function DayDialog({ cell, onClose, onSaved }: { cell: any; onClose: () => void;
         <button onClick={onClose}>Cancel</button>
         <button className="primary" onClick={() => save()}>Save day</button>
       </div>
+    </Modal>
+  );
+}
+
+function OvertimeDialog({ month, onClose }: { month: string; onClose: () => void }) {
+  const { toast } = useApp();
+  const d = useLoad<any>(() => api(`/api/overtime?month=${month}`), [month]);
+  const [mins_, setMins] = useState<Record<string, string>>({});
+  const act = async (r: any, decision: string) => {
+    try { await api("/api/overtime/decide", { body: { employee_id: r.employee_id, day: r.day, decision, minutes: mins_[r.employee_id + r.day] ?? r.extra_minutes } }); d.reload(); }
+    catch (e) { toast(errText(e), true); }
+  };
+  const h = (m: number) => `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+  return (
+    <Modal wide title={`Overtime, ${monthLabel(month + "-01")}`} sub="Days where someone stayed past their shift end. Approve only the time to be paid as overtime; approved minutes don't also earn compensatory minutes." onClose={onClose}>
+      {d.data && !d.data.enabled && <div className="note warn">Overtime pay is off. Turn it on in Settings → Overtime before approving.</div>}
+      {d.data && <p className="small muted">Pay: {d.data.rule.multiplier} × (monthly wages ÷ {d.data.rule.days_divisor} ÷ {d.data.rule.hours_per_day}) per hour. Shown from {d.data.rule.min_minutes} minutes past shift end.</p>}
+      <div className="tablewrap" style={{ maxHeight: 420 }}><table>
+        <thead><tr><th>Day</th><th>Person</th><th>In</th><th>Out</th><th>Shift ends</th><th className="num">Extra</th><th>Minutes to pay</th><th>Status</th><th></th></tr></thead>
+        <tbody>{(d.data?.rows || []).map((r: any) => (
+          <tr key={r.employee_id + r.day}><td>{r.day.split("-").reverse().join("-")}</td><td>{r.emp_code} {r.name}</td><td>{r.in_time}</td><td>{r.out_time}</td><td>{r.shift_end}</td>
+            <td className="num">{h(r.extra_minutes)}</td>
+            <td>{r.status === "PENDING" ? <input style={{ width: 80 }} inputMode="numeric" value={mins_[r.employee_id + r.day] ?? String(r.extra_minutes)} onChange={(e) => setMins({ ...mins_, [r.employee_id + r.day]: e.target.value })} /> : r.status === "APPROVED" ? h(r.approved_minutes) : "–"}</td>
+            <td><span className={`tag ${r.status === "APPROVED" ? "ok" : r.status === "REJECTED" ? "err" : "warn"}`}>{r.status[0] + r.status.slice(1).toLowerCase()}</span></td>
+            <td style={{ whiteSpace: "nowrap" }}>{r.status === "PENDING" ? <><button onClick={() => act(r, "APPROVE")} disabled={!d.data.enabled}>Approve</button> <button className="ghost" onClick={() => act(r, "REJECT")}>Reject</button></>
+              : <button className="ghost" onClick={() => act(r, "UNDO")}>Undo</button>}</td></tr>))}
+          {d.data && !d.data.rows.length && <tr><td colSpan={9} className="muted">No late stays this month.</td></tr>}</tbody>
+      </table></div>
+      <div className="actions"><button className="primary" onClick={onClose}>Done</button></div>
     </Modal>
   );
 }

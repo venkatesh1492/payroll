@@ -178,6 +178,7 @@ export default function PayrollPage() {
               <button onClick={() => { toast("Preparing file…"); download(`/api/payroll/runs/${detail.run.id}/register.xlsx`).then(() => toast("File ready")).catch((e) => toast(errText(e), true)); }}>Download register (Excel)</button>
               <button onClick={() => { toast("Preparing file…"); download(`/api/payroll/runs/${detail.run.id}/register.pdf`).then(() => toast("File ready")).catch((e) => toast(errText(e), true)); }}>Download register (PDF)</button>
               <button onClick={() => { toast("Preparing file…"); download(`/api/payroll/runs/${detail.run.id}/payslips.pdf`).then(() => toast("File ready")).catch((e) => toast(errText(e), true)); }}>Download all payslips (PDF)</button>
+              {locked && <button onClick={() => { toast("Preparing file…"); download(`/api/payroll/runs/${detail.run.id}/payslips.zip`).then(() => toast("File ready")).catch((e) => toast(errText(e), true)); }}>Payslips as separate files (ZIP)</button>}
               {isAdmin && locked && <button onClick={() => { toast("Preparing file…"); download(`/api/payroll/runs/${detail.run.id}/bank.xlsx`).then(() => toast("File ready")).catch((e) => toast(errText(e), true)); }}>Download bank transfer file</button>}
               {isAdmin && <button onClick={() => { toast("Preparing file…"); download(`/api/reports/form149.xlsx?fy=${fyOf(detail.run.id)}`).then(() => toast("File ready")).catch((e) => toast(errText(e), true)); }}>Form 149 working, FY {fyLabelOf(detail.run.id)} (Excel)</button>}
               {isAdmin && locked && <>

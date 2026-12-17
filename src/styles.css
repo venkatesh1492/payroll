@@ -187,3 +187,31 @@ td.click { cursor: pointer; }
 .signin-brand span { font-size: 12px; letter-spacing: .04em; color: #6b7280; }
 .signin-card .primary { justify-content: center; padding: 11px 14px; }
 .who button.linkish { display: block; background: none; border: 0; padding: 0; color: var(--gold, #c9a84c); font-size: 12.5px; margin-top: 6px; cursor: pointer; }
+
+/* employee portal */
+.portal { min-height: 100vh; background: var(--paper, #f6f4ef); }
+.portal-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 20px; background: var(--navy); color: #fff; flex-wrap: wrap; }
+.portal-head b { font-family: var(--serif, "Playfair Display", serif); font-size: 19px; display: block; }
+.portal-head span { font-size: 12px; opacity: .75; }
+.portal-head .who-inline { font-size: 14px; display: flex; gap: 12px; align-items: center; }
+.portal-head .linkish { color: #fff; }
+.portal-tabs { padding: 0 16px; background: var(--white); margin-bottom: 0; overflow-x: auto; flex-wrap: nowrap; }
+.portal-tabs button { white-space: nowrap; }
+.portal-main { max-width: 960px; margin: 0 auto; padding: 20px 16px 60px; }
+.portal-main h1 { margin-top: 4px; }
+.portal-main h2 { margin-top: 28px; }
+.portal-main .panel { margin-bottom: 14px; }
+.portal-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.portal-cards .panel h3, .notice h3 { margin: 0 0 6px; font-size: 15px; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; }
+.cal { border-collapse: collapse; font-size: 12px; }
+.cal th, .cal td { border: 1px solid var(--line); padding: 3px 4px; text-align: center; min-width: 24px; }
+.cal td.name { text-align: left; white-space: nowrap; padding: 3px 8px; }
+.cal .off { background: #eeeae0; color: var(--muted); }
+.cal .P { background: #e3f1e8; } .cal .A { background: #f8dcd7; } .cal .L { background: #e1e8f6; } .cal .Q { background: #fff1c9; } .cal .X { background: #f3e6c6; }
+@media (max-width: 640px) { .portal-main .grid { grid-template-columns: 1fr; } .facts { grid-template-columns: 1fr; } .facts dt { margin-top: 6px; } }
+.panel { background: var(--white); border: 1px solid var(--line); border-radius: 6px; padding: 16px 18px; }
+.panel h3 { margin-top: 0; }
+button.linkish { background: none; border: 0; padding: 0; cursor: pointer; font-size: 13px; text-decoration: underline; }

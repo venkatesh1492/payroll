@@ -6,12 +6,15 @@
  */
 import { ApiError } from "../errors";
 import * as E from "../engine/engine";
-import { delDoc, getDoc, isAdmin, list, me, newId, requireAdmin, requireWrite, saveFile, setDoc, updateDoc } from "../store";
+import { delDoc, getDoc, isAdmin, isServer, list, me, newId, profiles, requireAdmin, requireWrite, saveFile, setDoc, updateDoc } from "../store";
 import { DEFAULT_CATEGORIES, DEFAULT_COMPONENTS, DEFAULT_SETTINGS, DEFAULT_STATUTORY } from "./defaults";
 import * as V from "./validators";
 import * as X from "./exports";
 import * as T from "../engine/tax";
 import * as C from "./compliance";
+import * as L from "./letters";
+import * as S from "../shared/rules";
+import { srv } from "../serverdb";
 
 const today = () => { const d = new Date(); return E.iso(d.getFullYear(), d.getMonth() + 1, d.getDate()); };
 const nowIso = () => new Date().toISOString();
@@ -126,7 +129,7 @@ function empOut(e: Emp, revs: any[] | undefined, prob: any, full = false) {
     bank_account_masked: e.bank_account ? "XXXX" + e.bank_account.slice(-4) : "", aadhaar_masked: e.aadhaar_last4 ? "XXXX XXXX " + e.aadhaar_last4 : "",
     pf_member: e.pf_member ?? null, pf_on_full_wages: !!e.pf_on_full_wages, uan: e.uan || "", esi_ip: e.esi_ip || "",
     tds_rate: e.tds_rate ?? null, tds_mode: e.tds_mode ?? (e.tds_rate ? "DEDUCT" : null), tax_regime: e.tax_regime || "NEW",
-    tax_decl: e.tax_decl || {}, ytd_opening: e.ytd_opening || null, eps_member: e.eps_member !== false, article_course: e.article_course || "", article_start: e.article_start || null,
+    tax_decl: e.tax_decl || {}, ytd_opening: e.ytd_opening || null, eps_member: e.eps_member !== false, shift_id: e.shift_id || null, address: e.address || "", article_course: e.article_course || "", article_start: e.article_start || null,
     revisions: allRevisions(e, revs), onboarding: e.onboarding || [], probation_review: prob || null, joining_ctc: e.joining_ctc });
   return o;
 }
@@ -165,7 +168,7 @@ function cleanEmp(b: any, isAdminUser: boolean) {
   if (Object.keys(f).length) throw fieldsErr(f);
 }
 const EMP_FIELDS = ["emp_code", "name", "category", "doj", "dol", "department", "designation", "email", "phone", "bank_name", "ifsc", "pan",
-  "pf_member", "pf_on_full_wages", "uan", "esi_ip", "tds_rate", "tds_mode", "article_course", "article_start", "tax_regime", "eps_member"];
+  "pf_member", "pf_on_full_wages", "uan", "esi_ip", "tds_rate", "tds_mode", "article_course", "article_start", "tax_regime", "eps_member", "shift_id", "address"];
 function applyEmp(e: any, b: any) {
   for (const f of EMP_FIELDS) e[f] = b[f] === undefined ? null : b[f];
   if (e.dol === "") e.dol = null;
@@ -202,9 +205,10 @@ async function monthContext(month: string) {
     loadSettings(), loadStatutory(), loadComponents(), loadCategories(), loadHolidays(), employees(), revisionsMap(), probationMap(),
     list("adv"), finals(), list("adj")]);
   const ms = E.monthStart(month), me_ = E.monthEnd(month), fy = E.fyStart(month), prev = E.addMonths(ms, -1);
-  const [att, flFy, flPrev] = await Promise.all([
-    list("att", [["month", "==", mkey(ms)]]), list("flines", [["fy", "==", fy]]), list("flines", [["month", "==", mkey(prev)]])]);
-  return { settings, statutory, comps, cats: catRules(cats), catList: cats, holidays, emps, revs, probs, advs, fin, adjs, att, flFy, flPrev,
+  const [att, flFy, flPrev, claims, ots] = await Promise.all([
+    list("att", [["month", "==", mkey(ms)]]), list("flines", [["fy", "==", fy]]), list("flines", [["month", "==", mkey(prev)]]),
+    list("exp", [["pay_month", "==", mkey(ms)]]), list("ot", [["month", "==", mkey(ms)]])]);
+  return { claims: claims.filter((c: any) => c.status === "APPROVED"), ots: ots.filter((o: any) => o.status === "APPROVED"), settings, statutory, comps, cats: catRules(cats), catList: cats, holidays, emps, revs, probs, advs, fin, adjs, att, flFy, flPrev,
     structure: structureRules(settings, comps), attendance: attendanceRules(settings), leave: leaveRules(settings),
     vflags: variableFlags(comps), segments: statSegments(statutory, ms), ms, me: me_ };
 }
@@ -219,6 +223,17 @@ function advanceBalances(ctx: { advs: any[]; fin: Record<string, any> }, exclude
     for (const [aid, amt] of Object.entries(f.recoveries || {})) rec[aid] = (rec[aid] || 0) + Number(amt);
   }
   return rec;
+}
+
+/** Attendance rules for the employee's shift (Settings > Shifts); the default hours otherwise. */
+function shiftRules(ctx: Ctx, e: Emp): E.AttendanceRules {
+  const sh = (ctx.settings.shifts || []).find((x: any) => x.id === e.shift_id);
+  if (!sh) return ctx.attendance;
+  const m = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+  const gap = m(ctx.attendance.comp_after) - m(ctx.attendance.work_end);
+  const ca = Math.min(m(sh.end) + gap, 23 * 60 + 59);
+  return { ...ctx.attendance, work_start: sh.start, work_end: sh.end, comp_after: `${String(Math.floor(ca / 60)).padStart(2, "0")}:${String(ca % 60).padStart(2, "0")}`,
+    minutes_per_day: Math.max(60, m(sh.end) - m(sh.start)) };
 }
 
 function buildInput(ctx: Ctx, e: Emp, inputs: any): E.MonthInput {
@@ -242,11 +257,23 @@ function buildInput(ctx: Ctx, e: Emp, inputs: any): E.MonthInput {
     has_bank: !!(e.bank_account && e.ifsc), esi_wage_reference: esiRef,
   };
   const a = ctx.att.find((x: any) => x.emp_id === id);
-  const days: E.DayRecord[] = a ? Object.entries(a.days || {}).map(([dd, r]: any) => ({ day: `${mkey(ctx.ms)}-${dd}`, in_time: r.i || null, out_time: r.o || null, status: r.s || null })) : [];
+  const myOt = ctx.ots.filter((o: any) => o.employee_id === id);
+  const otByDay: Record<string, number> = {};
+  for (const o of myOt) otByDay[o.day] = (otByDay[o.day] || 0) + Number(o.minutes);
+  const days: E.DayRecord[] = a ? Object.entries(a.days || {}).map(([dd, r]: any) => ({ day: `${mkey(ctx.ms)}-${dd}`, in_time: r.i || null, out_time: r.o || null, status: r.s || null,
+    ot_minutes: otByDay[`${mkey(ctx.ms)}-${dd}`] || 0 })) : [];
   const v = inputs?.[id] || {};
+  let overtime = 0;
+  const otMin = myOt.reduce((t: number, o: any) => t + Number(o.minutes), 0);
+  if (otMin > 0 && ctc) {
+    const OT = ctx.settings.overtime;
+    const wages = E.computeStructure(ctc, ctx.structure, statOn(ctx.statutory, ctx.me), { category: e.category, pf_applicable: !!e.pf_member, pf_full: !!e.pf_on_full_wages, esi_possible: !!cat.statutory }).code_wages;
+    overtime = r0((wages / num(OT.days_divisor, 26) / num(OT.hours_per_day, 8)) * num(OT.multiplier, 2) * (otMin / 60));
+  }
+  const reimbursement = ctx.claims.filter((c: any) => c.employee_id === id).reduce((t: number, c: any) => t + Number(c.approved_amount ?? c.amount), 0);
   const variables: E.VariableInput = { incentive: v.incentive ?? null, conveyance_actual: v.conveyance_actual ?? null, arrears: v.arrears ?? null,
     arrears_pf: v.arrears_pf ?? null, arrears_esi: v.arrears_esi ?? null, arrears_pt: v.arrears_pt ?? null, advance_override: v.advance_override ?? null,
-    arrears_pf_base: v.arrears_pf_base ?? null };
+    arrears_pf_base: v.arrears_pf_base ?? null, overtime, reimbursement };
   const rec = advanceBalances(ctx, mkey(ctx.ms));
   const advances = ctx.advs.filter((x: any) => x.employee_id === id && x.recovery_start <= ctx.ms)
     .sort((p: any, q: any) => (p.given_on + p._id < q.given_on + q._id ? -1 : 1))
@@ -279,7 +306,7 @@ function buildInput(ctx: Ctx, e: Emp, inputs: any): E.MonthInput {
   if (prob && prob.decision === "DIFFERENTIAL" && prob.differential_month === ctx.ms && prob.differential_amount)
     differential = { amount: Number(prob.differential_amount), pf: prob.diff_pf ?? null, esi: prob.diff_esi ?? null, pt: prob.diff_pt ?? null };
   return { month: ctx.ms, employee: snap, category_rule: cat, stat_segments: ctx.segments, structure_rules: ctx.structure,
-    attendance_rules: ctx.attendance, leave_rules: ctx.leave, holidays: new Set(Object.keys(ctx.holidays)), days, variables, advances,
+    attendance_rules: shiftRules(ctx, e), leave_rules: ctx.leave, holidays: new Set(Object.keys(ctx.holidays)), days, variables, advances,
     leave, comp_opening_minutes: comp, pt, differential, variable_flags: ctx.vflags };
 }
 
@@ -665,6 +692,51 @@ async function arrearsCompute(b: any) {
   return { employee_id: e._id, emp_code: e.emp_code, name: e.name, effective_from: eff, new_ctc: newCtc, months: out, total: r0(total), pf_base: r0(pfBase),
     esi_applies: Number(lastLine?.esi_wages || 0) > 0, pay_month,
     note: "Arrears are paid with the next payroll. PF applies to the wage part of the arrears (within each month's ceiling); ESI applies if the employee is covered in the month of payment; the arrears count towards professional tax and salary TDS in the month paid. Relief for arrears (Form 39, earlier Form 10E) is claimed by the employee." };
+}
+
+async function taxComputationFile(ctx: Ctx, run: any, e: Emp, month: string) {
+  if (e.category !== "EMPLOYEE") throw err(422, "Tax computation is for employees on salary.");
+  const id = e._id;
+  const pair = computeAll(ctx, run).find((x) => x.e._id === id);
+  if (!pair) throw err(422, "This employee is not in service in " + monLabel(month + "-01") + ".");
+  const sy = salaryYear(ctx, e, pair.line);
+  const decl = { ...(e.tax_decl || {}), metro: e.tax_decl?.metro !== false };
+  const chosen = T.computeTax(e.tax_regime === "OLD" ? "OLD" : "NEW", sy.y, decl, ctx.settings.tax);
+  const other = T.computeTax(e.tax_regime === "OLD" ? "NEW" : "OLD", sy.y, decl, ctx.settings.tax);
+  const fy = E.fyStart(month + "-01");
+  const months = ctx.flFy.filter((l: any) => l.employee_id === id && l.month < month).sort((a: any, c: any) => (a.month < c.month ? -1 : 1))
+    .map((l: any) => ({ month: l.month, gross: Number(l.gross_pay) - Number(l.conveyance_actual || 0), tds: Number(l.tds), pt: Number(l.pt) }));
+  months.push({ month, gross: pair.line.gross_pay - pair.line.conveyance_actual, tds: pair.line.tds, pt: pair.line.pt });
+  const op = ytdOpening(e, fy);
+  const note = `Figures to ${monLabel(month + "-01")} are actual${Number(op.gross) ? ` (with Rs ${X.inr(op.gross)} paid before the app)` : ""}; the remaining ${sy.monthsLeft - 1} month(s) are projected at the current salary.`;
+  return { name: `Tax_Computation_${e.emp_code}_${E.fyLabel(fy)}.pdf`, blob: await C.taxComputationPdf(ctx.settings.company, e, E.fyLabel(fy), months, note, chosen, other) as Blob };
+}
+
+// ------------------------------------------------------------------ phase 2 helpers
+const IMPORT_COLS = ["emp_code", "name", "category", "doj", "designation", "department", "email", "phone", "pan", "uan", "esi_ip", "bank_name", "bank_account", "ifsc",
+  "monthly_ctc", "pf_member", "tds_rate", "tds_mode"];
+function randomToken(n: number) {
+  const a = new Uint8Array(n); crypto.getRandomValues(a);
+  return Array.from(a, (x) => "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"[x % 56]).join("");
+}
+function b64Blob(b64: string, type: string) {
+  const bin = atob(b64); const a = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+  return new Blob([a], { type });
+}
+function fileDoc(f: any, maxKb: number) { const c = S.checkFile(f, maxKb); if (!c.value) throw fieldsErr(c.errors); return c.value; }
+function receiptDoc(f: any, cfg: any) { return fileDoc(f, num(cfg?.max_receipt_kb, 1500)); }
+function validClaim(b: any, cfg: any) { const c = S.checkClaim(b, cfg?.categories || []); if (!c.value) throw fieldsErr(c.errors); return c.value; }
+function validLeave(b: any) { const c = S.checkLeave(b); if (!c.value) throw fieldsErr(c.errors); return c.value; }
+async function letterContext(id: string, b: any) {
+  const e = await getEmp(id);
+  const [settings, revs, statutory, comps, prob] = await Promise.all([loadSettings(), revisionsMap(), loadStatutory(), loadComponents(), getDoc(`prob/${id}`)]);
+  const day = today() < e.doj ? e.doj : today();
+  const ctc = ctcOn(e, revs[id], e.dol && e.dol < day ? e.dol : day) ?? Number(e.joining_ctc);
+  let structure: any = null;
+  try { structure = E.computeStructure(ctc, structureRules(settings, comps), statOn(statutory, day), { category: e.category, pf_applicable: !!e.pf_member, pf_full: !!e.pf_on_full_wages, esi_possible: true }); } catch { /* */ }
+  const lines = (await list("flines")).filter((l: any) => l.employee_id === id).sort((a: any, c: any) => (a.month < c.month ? 1 : -1)).slice(0, 3);
+  return { e, company: settings.company, ctc, structure, prob, lines, settings, extra: { ...b, fnf_done: !!(await getDoc(`fnf/${id}`)) } };
 }
 
 // ------------------------------------------------------------------ router
@@ -1112,24 +1184,28 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
   if (p === "/api/reports/tax-computation.pdf") {
     const id = q.get("employee_id") || "";
     const e = await getEmp(id);
-    if (e.category !== "EMPLOYEE") throw err(422, "Tax computation is for employees on salary.");
     const month = q.get("month") || (await currentWorkMonth());
     const ctx = await monthContext(month + "-01");
     const run = (await getDoc(`runs/${month}`)) || { inputs: {} };
-    const pair = computeAll(ctx, run).find((x) => x.e._id === id);
-    if (!pair) throw err(422, "This employee is not in service in " + monLabel(month + "-01") + ".");
-    const sy = salaryYear(ctx, e, pair.line);
-    const decl = { ...(e.tax_decl || {}), metro: e.tax_decl?.metro !== false };
-    const chosen = T.computeTax(e.tax_regime === "OLD" ? "OLD" : "NEW", sy.y, decl, ctx.settings.tax);
-    const other = T.computeTax(e.tax_regime === "OLD" ? "NEW" : "OLD", sy.y, decl, ctx.settings.tax);
-    const fy = E.fyStart(month + "-01");
-    const months = ctx.flFy.filter((l: any) => l.employee_id === id).sort((a: any, c: any) => (a.month < c.month ? -1 : 1))
-      .map((l: any) => ({ month: l.month, gross: Number(l.gross_pay) - Number(l.conveyance_actual || 0), tds: Number(l.tds), pt: Number(l.pt) }));
-    months.push({ month, gross: pair.line.gross_pay - pair.line.conveyance_actual, tds: pair.line.tds, pt: pair.line.pt });
-    const op = ytdOpening(e, fy);
-    const note = `Figures to ${monLabel(month + "-01")} are actual${Number(op.gross) ? ` (with Rs ${X.inr(op.gross)} paid before the app)` : ""}; the remaining ${sy.monthsLeft - 1} month(s) are projected at the current salary.`;
-    await saveFile(`Tax_Computation_${e.emp_code}_${E.fyLabel(fy)}.pdf`, await C.taxComputationPdf(ctx.settings.company, e, E.fyLabel(fy), months, note, chosen, other));
+    const f = await taxComputationFile(ctx, run, e, month);
+    await saveFile(f.name, f.blob);
     await audit("export", "report", id, { kind: "tax-computation.pdf" });
+    return "";
+  }
+  if (p === "/api/reports/tax-computations.zip") {
+    requireAdmin();
+    const month = q.get("month") || (await currentWorkMonth());
+    const ctx = await monthContext(month + "-01");
+    const run = (await getDoc(`runs/${month}`)) || { inputs: {} };
+    const zip = new (await import("jszip")).default();
+    let n = 0;
+    for (const { e } of computeAll(ctx, run).filter((x) => x.e.category === "EMPLOYEE")) {
+      const f = await taxComputationFile(ctx, run, e, month);
+      zip.file(f.name, f.blob); n++;
+    }
+    if (!n) throw err(404, "No salaried employee is in service in " + monLabel(month + "-01") + ".");
+    await saveFile(`Tax_Computations_${month}.zip`, await zip.generateAsync({ type: "blob" }));
+    await audit("export", "report", month, { kind: "tax-computations.zip", count: n });
     return "";
   }
 
@@ -1321,6 +1397,409 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     return a;
   }
 
+  // ================================================================== bulk tools
+  if (p === "/api/employees/import.csv") {
+    await saveFile("employee_import_template.csv", IMPORT_COLS.join(",") + "\nE101,Asha Kumar,EMPLOYEE,2027-01-04,Accounts Executive,Finance,asha@example.com,9876543210,ABCPK1234F,,,HDFC Bank,50100123456789,HDFC0001234,20000,Y,,\n");
+    return "";
+  }
+  if (p === "/api/employees/import") {
+    requireWrite();
+    const text = (await (opts.form!.get("file") as File).text()).replace(/^\uFEFF/, "");
+    const commit = opts.form!.get("commit") === "1";
+    const rows = csvRows(text);
+    if (rows.length < 2) throw err(422, "The file has no rows under the header.");
+    const head = rows[0].map((h) => h.trim().toLowerCase());
+    if (!head.includes("emp_code") || !head.includes("name")) throw err(422, "The header must include at least emp_code and name. Download the template.");
+    const existing = new Set((await employees()).map((e) => e.emp_code));
+    const seen = new Set<string>();
+    const out: any[] = [];
+    for (const [i, r] of rows.slice(1).entries()) {
+      if (!r.some((x) => x.trim())) continue;
+      const b: any = {};
+      head.forEach((h, j) => { if (IMPORT_COLS.includes(h)) b[h] = (r[j] || "").trim() || null; });
+      b.category = (b.category || "EMPLOYEE").toUpperCase();
+      b.pf_member = b.pf_member ? /^(y|yes|true|1)$/i.test(b.pf_member) : b.category === "EMPLOYEE" ? false : null;
+      if (b.tds_rate !== null && b.tds_rate !== undefined) b.tds_rate = Number(b.tds_rate);
+      const row = { row: i + 2, emp_code: String(b.emp_code || "").toUpperCase(), name: b.name, problems: [] as string[] };
+      try {
+        const c = structuredClone(b);
+        cleanEmp(c, isAdmin());
+        if (!(Number(c.monthly_ctc) > 0)) row.problems.push("monthly_ctc: enter the monthly CTC / fee / stipend");
+        if (existing.has(c.emp_code)) row.problems.push("emp_code: already used");
+        if (seen.has(c.emp_code)) row.problems.push("emp_code: repeated in this file");
+        seen.add(c.emp_code);
+      } catch (ex: any) {
+        if (ex?.fields) for (const [k, v] of Object.entries(ex.fields)) row.problems.push(`${k}: ${v}`);
+        else row.problems.push(ex?.message || "invalid");
+      }
+      out.push({ ...row, data: b });
+    }
+    const bad = out.filter((x) => x.problems.length);
+    if (!commit || bad.length) return { rows: out.map(({ data, ...x }) => x), ok: out.length - bad.length, bad: bad.length, committed: false };
+    for (const x of out) await handle("/api/employees", { method: "POST", body: x.data });
+    await audit("import", "employee", null, { count: out.length });
+    return { rows: out.map(({ data, ...x }) => x), ok: out.length, bad: 0, committed: true };
+  }
+  if (p === "/api/revisions/bulk" && method === "POST") {
+    requireAdmin();
+    const eff = String(b.effective_from || "");
+    if (!/^\d{4}-\d{2}-01$/.test(eff)) throw fieldsErr({ effective_from: "Revisions start on the 1st of a month." });
+    if (!String(b.reason || "").trim()) throw fieldsErr({ reason: "Give a reason (for example, Annual increment 2027)." });
+    const rows: any[] = Array.isArray(b.rows) ? b.rows : [];
+    if (!rows.length) throw err(422, "Choose at least one person.");
+    const [emps, revs] = await Promise.all([employees(), revisionsMap()]);
+    const plan = rows.map((r) => {
+      const e = emps.find((x) => x._id === r.employee_id);
+      if (!e) throw err(404, "An employee in the list no longer exists.");
+      const cur = ctcOn(e, revs[e._id], eff) ?? Number(e.joining_ctc);
+      const next = r.monthly_ctc ? r0(num(r.monthly_ctc)) : r0(cur * (1 + num(r.percent ?? b.percent) / 100));
+      return { employee_id: e._id, emp_code: e.emp_code, name: e.name, current: cur, revised: next };
+    });
+    for (const x of plan) if (!(x.revised > 0)) throw err(422, `${x.name}: revised CTC must be more than zero.`);
+    if (!b.commit) return { plan };
+    await assertNoFinalizedFrom(eff, "Applying these revisions");
+    for (const x of plan) await handle(`/api/employees/${x.employee_id}/revisions`, { method: "POST", body: { effective_from: eff, monthly_ctc: x.revised, reason: b.reason } });
+    await audit("bulk_revision", "employee", null, { effective_from: eff, count: plan.length, reason: b.reason });
+    return { plan, committed: true };
+  }
+  if (p === "/api/probation/bulk-confirm" && method === "POST") {
+    requireAdmin();
+    const ids: string[] = Array.isArray(b.employee_ids) ? b.employee_ids : [];
+    if (!ids.length) throw err(422, "Choose at least one person.");
+    const done: string[] = [], failed: string[] = [];
+    for (const id of ids) {
+      try { await handle(`/api/employees/${id}/probation`, { method: "POST", body: { decision: "UNCHANGED", remarks: b.remarks || "Confirmed on completing probation" } }); done.push(id); }
+      catch (ex: any) { failed.push(`${(await getDoc(`emp/${id}`))?.name || id}: ${ex?.message || "failed"}`); }
+    }
+    return { confirmed: done.length, failed };
+  }
+
+  // ================================================================== payslips as separate files, audit export
+  if ((m = R(/^\/payroll\/runs\/([^/]+)\/payslips\.zip$/))) {
+    const mon = m[1];
+    const det = await runDetail(mon);
+    if (det.run.status !== "FINALIZED") throw err(409, "Individual payslips are made for finalised months.");
+    const [settings, cats, emps] = await Promise.all([loadSettings(), loadCategories(), employees()]);
+    const byId = Object.fromEntries(emps.map((e) => [e._id, e]));
+    const zip = new (await import("jszip")).default();
+    for (const r of det.rows) zip.file(`Payslip_${mon}_${r.emp_code}_${String(r.name).replace(/[^A-Za-z0-9]+/g, "_")}.pdf`, await X.pdfPayslips(mon, [r], settings.company, false, catRules(cats), byId));
+    await saveFile(`Payslips_${mon}.zip`, await zip.generateAsync({ type: "blob" }));
+    await audit("export", "payroll_run", mon, { kind: "payslips.zip" });
+    return "";
+  }
+  if (p === "/api/audit.csv" || p === "/api/audit.pdf") {
+    requireAdmin();
+    const rows = (await list("audit")).sort((a: any, c: any) => (a.ts < c.ts ? 1 : -1));
+    const names = await profiles(Array.from(new Set(rows.map((r: any) => r.user))));
+    const data = rows.map((a: any) => [a.ts.replace("T", " ").slice(0, 19), names[a.user] || a.user, a.action, a.entity, a.entity_id || "", JSON.stringify(a.detail || {})]);
+    if (p.endsWith(".csv")) {
+      const esc = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+      await saveFile(`Audit_Log_${today()}.csv`, "\uFEFF" + [["Time (UTC)", "User", "Action", "Record", "Record id", "Details"], ...data].map((r) => r.map((v) => esc(String(v))).join(",")).join("\n"));
+    } else {
+      const { doc, autoTable } = await X.pdfDoc(true);
+      X.heading(doc, (await loadSettings()).company, `Audit log to ${fmtD(today())}`, 10);
+      autoTable(doc, { head: [["Time (UTC)", "User", "Action", "Record", "Details"]], body: data.map((r) => [r[0], r[1], r[2], `${r[3]} ${r[4]}`, r[5].slice(0, 300)]),
+        startY: 33, margin: { left: 10, right: 10 }, styles: { font: "Inter", fontSize: 6.5, cellPadding: 1.2 }, headStyles: { fillColor: [13, 27, 42], textColor: 255 },
+        columnStyles: { 4: { cellWidth: 140 } } });
+      X.footer(doc, false);
+      await saveFile(`Audit_Log_${today()}.pdf`, doc.output("blob"));
+    }
+    return "";
+  }
+
+  // ================================================================== expense claims
+  if (p === "/api/claims" && method === "GET") {
+    const [claims, emps, fin] = await Promise.all([list("exp"), employees(), finals()]);
+    const byId = Object.fromEntries(emps.map((e) => [e._id, e]));
+    return claims.map((c: any) => ({ id: c._id, ...c, emp_code: byId[c.employee_id]?.emp_code || "?", name: byId[c.employee_id]?.name || "(deleted)",
+      paid: c.status === "APPROVED" && !!fin[c.pay_month] })).sort((a: any, c: any) => (a.submitted_at < c.submitted_at ? 1 : -1));
+  }
+  if (p === "/api/claims" && method === "POST") {
+    requireAdmin();
+    await getEmp(b.employee_id);
+    const c = validClaim(b, (await loadSettings()).claims);
+    const id = newId();
+    await setDoc(`exp/${id}`, { ...c, employee_id: b.employee_id, status: "PENDING", submitted_at: nowIso(), submitted_by: me().id, has_receipt: !!b.receipt });
+    if (b.receipt) await setDoc(`rcpt/${id}`, receiptDoc(b.receipt, (await loadSettings()).claims));
+    await audit("create", "claim", id, { employee_id: b.employee_id, amount: c.amount });
+    return { ok: true, id };
+  }
+  if ((m = R(/^\/claims\/([^/]+)\/decide$/)) && method === "POST") {
+    requireAdmin();
+    const c = await getDoc(`exp/${m[1]}`);
+    if (!c) throw err(404, "Claim not found.");
+    if (b.decision === "UNDO") {
+      if (c.status === "APPROVED" && (await getDoc(`final/${c.pay_month}`))) throw err(409, "This claim was paid in a finalised month.");
+      await updateDoc(`exp/${m[1]}`, { status: "PENDING", pay_month: null, approved_amount: null, decided_by: null, decided_at: null, decision_note: "" });
+      await audit("undo", "claim", m[1], {});
+      return { ok: true };
+    }
+    if (c.status !== "PENDING") throw err(409, "This claim has already been decided.");
+    if (b.decision === "REJECT") {
+      if (String(b.note || "").trim().length < 3) throw fieldsErr({ note: "Say why it is rejected." });
+      await updateDoc(`exp/${m[1]}`, { status: "REJECTED", decided_by: me().id, decided_at: nowIso(), decision_note: b.note });
+    } else if (b.decision === "APPROVE") {
+      const amt = b.approved_amount === undefined || b.approved_amount === "" ? Number(c.amount) : r0(num(b.approved_amount));
+      if (!(amt > 0) || amt > Number(c.amount)) throw fieldsErr({ approved_amount: "Approve an amount above zero and not more than claimed." });
+      const pm = await currentWorkMonth();
+      if (await getDoc(`final/${pm}`)) throw err(409, `${monLabel(pm + "-01")} is finalised; start the next month first.`);
+      await updateDoc(`exp/${m[1]}`, { status: "APPROVED", approved_amount: amt, pay_month: pm, decided_by: me().id, decided_at: nowIso(), decision_note: b.note || "" });
+    } else throw err(422, "Decision must be APPROVE or REJECT.");
+    await audit("decide", "claim", m[1], { decision: b.decision, approved_amount: b.approved_amount });
+    return { ok: true };
+  }
+  if ((m = R(/^\/claims\/([^/]+)\/receipt$/))) {
+    const r = await getDoc(`rcpt/${m[1]}`);
+    if (!r) throw err(404, "No receipt was attached.");
+    await saveFile(r.name, b64Blob(r.b64, r.type));
+    return "";
+  }
+
+  // ================================================================== overtime
+  if (p === "/api/overtime" && method === "GET") {
+    const mon = mkey(q.get("month") || today());
+    const [settings, emps, att, ots] = await Promise.all([loadSettings(), employees(), list("att", [["month", "==", mon]]), list("ot", [["month", "==", mon]])]);
+    const OT = settings.overtime, base = attendanceRules(settings);
+    const shifts = settings.shifts || [];
+    const mins = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+    const out: any[] = [];
+    for (const a of att) {
+      const e = emps.find((x) => x._id === a.emp_id);
+      if (!e || e.category !== "EMPLOYEE") continue;
+      const sh = shifts.find((x: any) => x.id === e.shift_id);
+      const end = mins(sh?.end || base.work_end);
+      for (const [dd, r] of Object.entries<any>(a.days || {})) {
+        if (!r.o || !r.i) continue;
+        const extra = mins(r.o) - end;
+        const day = `${mon}-${dd}`;
+        const rec = ots.find((o: any) => o.employee_id === e._id && o.day === day);
+        if (extra < num(OT.min_minutes, 30) && !rec) continue;
+        out.push({ employee_id: e._id, emp_code: e.emp_code, name: e.name, day, in_time: r.i, out_time: r.o, shift_end: sh?.end || base.work_end,
+          extra_minutes: Math.max(0, extra), status: rec?.status || "PENDING", approved_minutes: rec?.minutes ?? null, note: rec?.note || "" });
+      }
+    }
+    return { enabled: !!OT.enabled, rule: OT, rows: out.sort((x, y) => (x.day + x.emp_code < y.day + y.emp_code ? -1 : 1)) };
+  }
+  if (p === "/api/overtime/decide" && method === "POST") {
+    requireAdmin();
+    const day = String(b.day || "");
+    await assertUnlocked(day, "Approving overtime");
+    await getEmp(b.employee_id);
+    const id = `${mkey(day)}__${b.employee_id}__${day.slice(8)}`;
+    if (b.decision === "UNDO") { await delDoc(`ot/${id}`); await audit("undo", "overtime", b.employee_id, { day }); return { ok: true }; }
+    const minutes = Math.round(num(b.minutes));
+    if (b.decision === "APPROVE" && !(minutes > 0 && minutes <= 12 * 60)) throw fieldsErr({ minutes: "Approve between 1 minute and 12 hours." });
+    if (!["APPROVE", "REJECT"].includes(b.decision)) throw err(422, "Decision must be APPROVE or REJECT.");
+    await setDoc(`ot/${id}`, { employee_id: b.employee_id, day, month: mkey(day), minutes: b.decision === "APPROVE" ? minutes : 0,
+      status: b.decision === "APPROVE" ? "APPROVED" : "REJECTED", note: b.note || "", by: me().id, at: nowIso() });
+    await audit("decide", "overtime", b.employee_id, { day, decision: b.decision, minutes });
+    return { ok: true };
+  }
+
+  // ================================================================== leave requests, team calendar
+  if (p === "/api/leave/requests" && method === "GET") {
+    const [reqs, emps] = await Promise.all([list("lreq"), employees()]);
+    const byId = Object.fromEntries(emps.map((e) => [e._id, e]));
+    return reqs.map((r: any) => ({ id: r._id, ...r, emp_code: byId[r.employee_id]?.emp_code || "?", name: byId[r.employee_id]?.name || "(deleted)" }))
+      .sort((a: any, c: any) => (a.applied_at < c.applied_at ? 1 : -1));
+  }
+  if (p === "/api/leave/requests" && method === "POST") {
+    requireWrite();
+    await getEmp(b.employee_id);
+    const r = validLeave(b);
+    const id = newId();
+    await setDoc(`lreq/${id}`, { ...r, employee_id: b.employee_id, status: "PENDING", applied_at: nowIso(), applied_by: me().id });
+    if (b.approve) await handle(`/api/leave/requests/${id}/decide`, { method: "POST", body: { decision: "APPROVE" } });
+    return { ok: true, id };
+  }
+  if ((m = R(/^\/leave\/requests\/([^/]+)\/decide$/)) && method === "POST") {
+    requireWrite();
+    const r = await getDoc(`lreq/${m[1]}`);
+    if (!r) throw err(404, "Request not found.");
+    if (r.status !== "PENDING" && b.decision !== "CANCEL") throw err(409, "This request has already been decided.");
+    const [settings, holidays] = await Promise.all([loadSettings(), loadHolidays()]);
+    const offs: number[] = attendanceRules(settings).weekly_offs;
+    const days: string[] = [];
+    for (let d = r.from; d <= r.to; d = E.addDays(d, 1)) if (!offs.includes(E.weekday(d)) && !holidays[d]) days.push(d);
+    if (b.decision === "APPROVE") {
+      for (const d of days) await assertUnlocked(d, "Approving this leave");
+      for (const d of days) {
+        const gid = `${mkey(d)}__${r.employee_id}`;
+        const cur = (await getDoc(`att/${gid}`)) || { month: mkey(d), emp_id: r.employee_id, days: {} };
+        const dd = d.slice(8);
+        const prev = cur.days[dd] || {};
+        cur.days[dd] = { ...prev, s: r.half_day ? "HALF_LEAVE" : "LEAVE", n: `Leave request ${m[1]}`, src: "LEAVE_REQUEST", ps: prev.src === "LEAVE_REQUEST" ? prev.ps : prev.src || null, pst: prev.src === "LEAVE_REQUEST" ? prev.pst : prev.s || null };
+        await setDoc(`att/${gid}`, cur);
+      }
+      await updateDoc(`lreq/${m[1]}`, { status: "APPROVED", days: days.length * (r.half_day ? 0.5 : 1), decided_by: me().id, decided_at: nowIso() });
+    } else if (b.decision === "REJECT") {
+      await updateDoc(`lreq/${m[1]}`, { status: "REJECTED", decided_by: me().id, decided_at: nowIso(), decision_note: b.note || "" });
+    } else if (b.decision === "CANCEL") {
+      if (r.status === "APPROVED") {
+        for (const d of days) await assertUnlocked(d, "Cancelling this leave");
+        for (const d of days) {
+          const gid = `${mkey(d)}__${r.employee_id}`;
+          const cur = await getDoc(`att/${gid}`);
+          const dd = d.slice(8);
+          if (cur?.days?.[dd]?.src === "LEAVE_REQUEST") {
+            const { s: _s, n: _n, src: _src, ps, pst, ...rest } = cur.days[dd];
+            if (rest.i || rest.o || pst) cur.days[dd] = { ...rest, s: pst || null, n: "", src: ps || "MANUAL" }; else delete cur.days[dd];
+            await setDoc(`att/${gid}`, cur);
+          }
+        }
+      }
+      await updateDoc(`lreq/${m[1]}`, { status: "CANCELLED", decided_by: me().id, decided_at: nowIso() });
+    } else throw err(422, "Decision must be APPROVE, REJECT or CANCEL.");
+    await audit("decide", "leave_request", m[1], { decision: b.decision, employee_id: r.employee_id });
+    return { ok: true };
+  }
+  if (p === "/api/calendar") {
+    const mon = mkey(q.get("month") || today());
+    const [emps, att, holidays, settings, reqs] = await Promise.all([employees(), list("att", [["month", "==", mon]]), loadHolidays(), loadSettings(), list("lreq")]);
+    const ms = mon + "-01", me_ = E.monthEnd(ms);
+    const people = emps.filter((e) => inService(e, ms, me_) && e.category !== "PARTNER").sort((a, c) => (a.emp_code < c.emp_code ? -1 : 1)).map((e) => {
+      const a = att.find((x: any) => x.emp_id === e._id);
+      const days: Record<string, string> = {};
+      for (const [dd, r] of Object.entries<any>(a?.days || {})) days[dd] = r.s || (r.i && r.o ? "PRESENT" : r.i || r.o ? "PUNCH" : "");
+      for (const lr of reqs.filter((x: any) => x.employee_id === e._id && x.status === "PENDING"))
+        for (let d = lr.from; d <= lr.to; d = E.addDays(d, 1)) if (mkey(d) === mon && !days[d.slice(8)]) days[d.slice(8)] = "PENDING_LEAVE";
+      return { employee_id: e._id, emp_code: e.emp_code, name: e.name, days };
+    });
+    return { month: mon, days: E.daysInMonth(ms), weekly_offs: attendanceRules(settings).weekly_offs, holidays, people };
+  }
+
+  // ================================================================== notices
+  if (p === "/api/notices" && method === "GET") return (await list("notice")).sort((a: any, c: any) => (a.published_at < c.published_at ? 1 : -1)).map((n: any) => ({ id: n._id, ...n }));
+  if (p === "/api/notices" && method === "POST") {
+    requireWrite();
+    const title = String(b.title || "").trim().slice(0, 120), body = String(b.body || "").trim().slice(0, 5000);
+    if (!title) throw fieldsErr({ title: "Give the notice a title." });
+    if (!body) throw fieldsErr({ body: "Write the notice." });
+    const id = newId();
+    await setDoc(`notice/${id}`, { title, body, pinned: !!b.pinned, expires_on: b.expires_on || null, published_at: nowIso(), by: me().id, by_name: me().name });
+    await audit("publish", "notice", id, { title });
+    return { ok: true };
+  }
+  if ((m = R(/^\/notices\/([^/]+)$/)) && method === "DELETE") { requireWrite(); await delDoc(`notice/${m[1]}`); await audit("delete", "notice", m[1]); return { ok: true }; }
+
+  // ================================================================== employee documents
+  if (p === "/api/documents" && method === "GET") {
+    const eid = q.get("employee_id");
+    return (await list("edoc", eid ? [["employee_id", "==", eid]] : [])).sort((a: any, c: any) => (a.uploaded_at < c.uploaded_at ? 1 : -1)).map((d: any) => ({ id: d._id, ...d }));
+  }
+  if (p === "/api/documents" && method === "POST") {
+    requireWrite();
+    await getEmp(b.employee_id);
+    const f = fileDoc(b.file, 2048);
+    const id = newId();
+    await setDoc(`edocdata/${id}`, { b64: f.b64 });
+    await setDoc(`edoc/${id}`, { employee_id: b.employee_id, title: String(b.title || f.name).slice(0, 120), name: f.name, type: f.type, size: f.size,
+      visible_to_employee: b.visible_to_employee !== false, uploaded_at: nowIso(), uploaded_by: me().id, uploaded_by_name: me().name, source: "OFFICE" });
+    await audit("upload", "document", id, { employee_id: b.employee_id, name: f.name });
+    return { ok: true };
+  }
+  if ((m = R(/^\/documents\/([^/]+)$/)) && method === "GET") {
+    const [d, data] = await Promise.all([getDoc(`edoc/${m[1]}`), getDoc(`edocdata/${m[1]}`)]);
+    if (!d || !data) throw err(404, "Document not found.");
+    await saveFile(d.name, b64Blob(data.b64, d.type));
+    return "";
+  }
+  if ((m = R(/^\/documents\/([^/]+)$/)) && method === "DELETE") {
+    requireAdmin(); await delDoc(`edoc/${m[1]}`); await delDoc(`edocdata/${m[1]}`); await audit("delete", "document", m[1]); return { ok: true };
+  }
+
+  // ================================================================== letters with QR verification
+  if (p === "/api/letters" && method === "GET") {
+    const eid = q.get("employee_id");
+    return (await list("letter", eid ? [["employee_id", "==", eid]] : [])).sort((a: any, c: any) => (a.issued_at < c.issued_at ? 1 : -1)).map((l: any) => ({ id: l._id, ...l }));
+  }
+  if (p === "/api/letters/draft" && method === "POST") {
+    requireAdmin();
+    return L.draftLetter(b.type, await letterContext(b.employee_id, b));
+  }
+  if (p === "/api/letters" && method === "POST") {
+    requireAdmin();
+    const e = await getEmp(b.employee_id);
+    if (!L.LETTER_TYPES[b.type]) throw err(422, "Unknown letter type.");
+    const body = String(b.body || "").trim();
+    if (body.length < 40) throw fieldsErr({ body: "The letter text is too short." });
+    if (L.hasPlaceholders(body)) throw fieldsErr({ body: "Replace the text in [square brackets] before issuing." });
+    if (!String(b.signatory || "").trim()) throw fieldsErr({ signatory: "Enter who signs the letter." });
+    const id = randomToken(16);
+    const all = await list("letter");
+    const yr = today().slice(0, 4);
+    const ref = `SVTVP/HR/${L.LETTER_TYPES[b.type].code}/${yr}/${String(all.filter((l: any) => String(l.ref_no || "").includes(`/${yr}/`)).length + 1).padStart(3, "0")}`;
+    const doc = { employee_id: e._id, emp_code: e.emp_code, name: e.name, type: b.type, title: L.LETTER_TYPES[b.type].title, subject: String(b.subject || L.LETTER_TYPES[b.type].title).slice(0, 160),
+      body, ref_no: ref, letter_date: b.letter_date || today(), issued_at: nowIso(), issued_by: me().id, issued_by_name: me().name,
+      signatory: String(b.signatory || "").slice(0, 80), signatory_title: String(b.signatory_title || "").slice(0, 80), status: "ISSUED", visible_to_employee: b.visible_to_employee !== false };
+    await setDoc(`letter/${id}`, doc);
+    await audit("issue", "letter", id, { employee_id: e._id, type: b.type, ref_no: ref });
+    return { id, ...doc };
+  }
+  if ((m = R(/^\/letters\/([^/]+)\/pdf$/))) {
+    const l = await getDoc(`letter/${m[1]}`);
+    if (!l) throw err(404, "Letter not found.");
+    const settings = await loadSettings();
+    await saveFile(`${l.title.replace(/[^A-Za-z]+/g, "_")}_${l.emp_code}.pdf`, await L.letterPdf(settings.company, l, `${location.origin}/?verify=${m[1]}`));
+    return "";
+  }
+  if ((m = R(/^\/letters\/([^/]+)\/revoke$/)) && method === "POST") {
+    requireAdmin();
+    if (String(b.reason || "").trim().length < 5) throw fieldsErr({ reason: "Give a reason (at least 5 characters)." });
+    await updateDoc(`letter/${m[1]}`, { status: "REVOKED", revoked_at: nowIso(), revoked_by: me().id, revoke_reason: b.reason });
+    await audit("revoke", "letter", m[1], { reason: b.reason });
+    return { ok: true };
+  }
+
+  // ================================================================== portal: tax declarations submitted by employees
+  if (p === "/api/tax/submissions" && method === "GET") {
+    const [subs, emps] = await Promise.all([list("taxsub"), employees()]);
+    const byId = Object.fromEntries(emps.map((e) => [e._id, e]));
+    return subs.map((s_: any) => ({ id: s_._id, ...s_, emp_code: byId[s_._id]?.emp_code || "?", name: byId[s_._id]?.name || "(deleted)" }));
+  }
+  if ((m = R(/^\/tax\/submissions\/([^/]+)\/accept$/)) && method === "POST") {
+    requireAdmin();
+    const s_ = await getDoc(`taxsub/${m[1]}`);
+    if (!s_) throw err(404, "Nothing submitted.");
+    const e = await getEmp(m[1]);
+    await handle(`/api/employees/${m[1]}/tax`, { method: "PUT", body: { tax_regime: s_.regime, tax_decl: s_.decl, ytd_opening: e.ytd_opening || null } });
+    await updateDoc(`taxsub/${m[1]}`, { status: "ACCEPTED", accepted_at: nowIso(), accepted_by: me().id });
+    return { ok: true };
+  }
+
+  // ================================================================== office check-in QR
+  if (p === "/api/checkin/rotate" && method === "POST") {
+    requireAdmin();
+    const cur = (await getDoc("cfg/settings")) || {};
+    const code = randomToken(20);
+    cur.checkin = { ...(cur.checkin || {}), enabled: true, code, rotated_at: nowIso() };
+    await setDoc("cfg/settings", cur);
+    await audit("rotate", "checkin_code", null, {});
+    return { ok: true };
+  }
+  if (p === "/api/checkin/poster.pdf") {
+    requireAdmin();
+    const s_ = await loadSettings();
+    if (!s_.checkin?.code) throw err(409, "Turn on check-in first.");
+    await saveFile("Office_Check-in_QR.pdf", await L.checkinPoster(s_.company, `${location.origin}/?checkin=${s_.checkin.code}`));
+    return "";
+  }
+  if (p === "/api/portal/users" && method === "GET") {
+    requireAdmin();
+    if (!isServer()) return { available: false, users: [] };
+    return { available: true, users: (await srv<{ users: any[] }>("users")).users.filter((u: any) => u.role === "EMPLOYEE") };
+  }
+  if (p === "/api/portal/users" && method === "POST") {
+    requireAdmin();
+    if (!isServer()) throw err(409, "Employee logins work only on payroll.svtvp.in (the hosted version).");
+    const e = await getEmp(b.employee_id);
+    const email = String(b.email || e.email || "").trim().toLowerCase();
+    if (!email) throw fieldsErr({ email: "Enter the employee's email." });
+    const r = await srv("users", { body: { email, name: e.name, role: "EMPLOYEE", employee_id: e._id, password: b.password } });
+    await audit("portal_access", "employee", e._id, { email });
+    return r;
+  }
+
   // ---- settings
   if (p === "/api/settings" && method === "GET") {
     const [settings, statutory, comps, cats, hol, lf] = await Promise.all([loadSettings(), loadStatutory(), loadComponents(), loadCategories(), loadHolidays(), latestFinalizedEnd()]);
@@ -1414,7 +1893,8 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     const old = cur[key] ?? null;
     cur[key] = Array.isArray(b) ? b : { ...(cur[key] || {}), ...b };
     await setDoc("cfg/settings", cur);
-    await audit("update", "setting", key, { old, new: b });
+    const strip = (x: any) => (x && typeof x === "object" && !Array.isArray(x) && x.logo ? { ...x, logo: "(image)" } : x);
+    await audit("update", "setting", key, { old: strip(old), new: strip(b) });
     return loadSettings();
   }
 
@@ -1441,5 +1921,31 @@ function validateSetting(key: string, v: any) {
     if (Number(v.minutes_per_day) === 0) bad("minutes per day cannot be 0");
   }
   if (key === "leave") for (const f of ["annual_days", "eligibility_months", "encash_divisor", "encash_month"]) if (f in v) { if (isNaN(Number(v[f])) || Number(v[f]) < 0) bad(f); v[f] = Number(v[f]); }
+  if (key === "shifts") {
+    if (!Array.isArray(v) || v.length > 20) bad("shifts must be a list (at most 20)");
+    const ids = new Set();
+    for (const x of v) {
+      if (!x.id || !String(x.name || "").trim()) bad("each shift needs a name");
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(x.start || "") || !/^([01]\d|2[0-3]):[0-5]\d$/.test(x.end || "")) bad(`${x.name}: start and end must be HH:MM`);
+      if (x.end <= x.start) bad(`${x.name}: night shifts that cross midnight are not supported yet`);
+      if (ids.has(x.id)) bad("duplicate shift"); ids.add(x.id);
+    }
+  }
+  if (key === "overtime") {
+    for (const f of ["multiplier", "days_divisor", "hours_per_day", "min_minutes"]) if (f in v) { if (!(Number(v[f]) >= 0)) bad(f); v[f] = Number(v[f]); }
+    if ("multiplier" in v && v.multiplier < 2) bad("the Code on Wages requires at least twice the normal rate (multiplier 2)");
+    if ("days_divisor" in v && !(v.days_divisor >= 1 && v.days_divisor <= 31)) bad("days divisor must be 1 to 31");
+    if ("hours_per_day" in v && !(v.hours_per_day >= 1 && v.hours_per_day <= 12)) bad("hours per day must be 1 to 12");
+    if ("enabled" in v) v.enabled = !!v.enabled;
+  }
+  if (key === "checkin") { delete v.code; delete v.rotated_at; if ("enabled" in v) v.enabled = !!v.enabled; }
+  if (key === "claims") {
+    if ("categories" in v && (!Array.isArray(v.categories) || !v.categories.length || v.categories.some((c: any) => !String(c).trim()))) bad("claim categories");
+    if ("max_receipt_kb" in v) { v.max_receipt_kb = Number(v.max_receipt_kb); if (!(v.max_receipt_kb >= 100 && v.max_receipt_kb <= 2048)) bad("receipt size must be 100 to 2048 KB"); }
+  }
+  if (key === "company" && v.logo) {
+    if (!/^data:image\/(png|jpeg);base64,/.test(v.logo)) bad("logo must be a PNG or JPG image");
+    if (v.logo.length > 400000) bad("logo is too large; use an image under 300 KB");
+  }
   if (key === "payroll" && "probation_months" in v) { if (isNaN(Number(v.probation_months)) || Number(v.probation_months) < 0) bad("probation months"); v.probation_months = Number(v.probation_months); }
 }

@@ -5,7 +5,7 @@ import { errText, Field, useApp } from "../ui";
 const blank = {
   emp_code: "", name: "", category: "EMPLOYEE", doj: "", dol: "", department: "", designation: "", email: "", phone: "",
   bank_name: "", bank_account: "", ifsc: "", pan: "", aadhaar: "", pf_member: "", pf_on_full_wages: false, uan: "",
-  esi_ip: "", tds_rate: "", tds_mode: "DEDUCT", article_course: "", article_start: "", monthly_ctc: "", probation_end: "",
+  esi_ip: "", tds_rate: "", tds_mode: "DEDUCT", article_course: "", article_start: "", monthly_ctc: "", probation_end: "", shift_id: "", address: "",
 };
 
 export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?: any; onSaved: (e: any) => void; onCancel: () => void }) {
@@ -17,6 +17,8 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
     tds_rate: initial.tds_rate === null ? "" : String(initial.tds_rate), tds_mode: initial.tds_mode || "DEDUCT", bank_account: "", aadhaar: "",
   } : blank);
   const [errs, setErrs] = useState<Record<string, string>>({});
+  const [shifts, setShifts] = useState<any[]>([]);
+  useEffect(() => { api<any>("/api/settings").then((r) => setShifts(r.settings.shifts || [])).catch(() => {}); }, []);
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<any>(null);
@@ -81,6 +83,9 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
           {F("designation", "Designation")}
           {F("email", "Email", { type: "email" })}
           {F("phone", "Phone")}
+          {F("address", "Address (for letters)")}
+          {cat !== "PARTNER" && shifts.length > 0 && <Field label="Shift"><select value={f.shift_id || ""} onChange={set("shift_id")}><option value="">Default hours</option>
+            {shifts.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.start}–{x.end})</option>)}</select></Field>}
           {!editing && F("monthly_ctc", amountLabel, { inputMode: "decimal" })}
           {!editing && cat === "EMPLOYEE" && isAdmin && (
             <label className="check" style={{ alignSelf: "end", paddingBottom: 10 }}>

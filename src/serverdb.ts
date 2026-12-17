@@ -25,7 +25,7 @@ export async function srv<T = any>(path: string, opts: { method?: string; body?:
     throw new NeedSignIn(data.error || "Sign in to continue.");
   }
   if (!res.ok) {
-    const e: any = new ApiError(res.status, data.error || "The server couldn't complete that. Try again.");
+    const e: any = new ApiError(res.status, data.error || "The server couldn't complete that. Try again.", data.fields);
     if (data.code) e.code = data.code;
     throw e;
   }
