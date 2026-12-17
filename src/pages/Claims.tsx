@@ -9,7 +9,7 @@ export default function ClaimsPage() {
   const { isAdmin, toast, ask } = useApp();
   const claims = useLoad<any[]>(() => api("/api/claims"));
   const [filter, setFilter] = useState("PENDING");
-  const [decide, setDecide] = useState<any>(null), [add, setAdd] = useState(false);
+  const [decide, setDecide] = useState<any>(null), [add, setAdd] = useState(false), [edit, setEdit] = useState<any>(null);
   const rows = (claims.data || []).filter((c) => filter === "ALL" || c.status === filter);
   const pendingTotal = (claims.data || []).filter((c) => c.status === "PENDING").reduce((s, c) => s + Number(c.amount), 0);
   return (
@@ -34,7 +34,8 @@ export default function ClaimsPage() {
                 {c.decision_note && <div className="small muted">{c.decision_note}</div>}</td>
               <td style={{ whiteSpace: "nowrap" }}>
                 {c.has_receipt && <button className="ghost" onClick={async () => { try { await download(`/api/claims/${c.id}/receipt`); } catch (e) { toast(errText(e), true); } }}>Receipt</button>}{" "}
-                {isAdmin && c.status === "PENDING" && <button onClick={() => setDecide(c)}>Decide</button>}
+                {isAdmin && c.status === "PENDING" && <button onClick={() => setDecide(c)}>Decide</button>}{" "}
+                {isAdmin && !c.paid && <button className="ghost" onClick={() => setEdit(c)}>Edit</button>}
                 {isAdmin && c.status !== "PENDING" && !c.paid && <button className="ghost" onClick={async () => {
                   if (!(await ask("Move this claim back to pending?"))) return;
                   try { await api(`/api/claims/${c.id}/decide`, { body: { decision: "UNDO" } }); claims.reload(); } catch (e) { toast(errText(e), true); }
@@ -46,6 +47,7 @@ export default function ClaimsPage() {
         </tbody>
       </table></div>
       {decide && <Decide c={decide} onClose={() => setDecide(null)} onDone={() => { setDecide(null); claims.reload(); toast("Saved"); }} />}
+      {edit && <AddClaim claim={edit} onClose={() => setEdit(null)} onDone={() => { setEdit(null); claims.reload(); toast("Claim updated"); }} />}
       {add && <AddClaim onClose={() => setAdd(false)} onDone={() => { setAdd(false); claims.reload(); toast("Claim added"); }} />}
     </>
   );
@@ -71,30 +73,36 @@ function Decide({ c, onClose, onDone }: { c: any; onClose: () => void; onDone: (
   );
 }
 
-function AddClaim({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+function AddClaim({ onClose, onDone, claim }: { onClose: () => void; onDone: () => void; claim?: any }) {
   const emps = useLoad<any[]>(() => api("/api/employees"));
   const set = useLoad<any>(() => api("/api/settings"));
-  const [f, setF] = useState<any>({ employee_id: "", date: "", amount: "", category: "", description: "" });
+  const [f, setF] = useState<any>(claim ? { employee_id: claim.employee_id, date: claim.date, amount: String(claim.amount), category: claim.category, description: claim.description,
+    approved_amount: claim.status === "APPROVED" ? String(claim.approved_amount) : undefined } : { employee_id: "", date: "", amount: "", category: "", description: "" });
   const [file, setFile] = useState<File | null>(null);
   const [errs, setErrs] = useState<Record<string, string>>({}), [err, setErr] = useState("");
   return (
-    <Modal title="Add a claim" sub="For someone without a portal login. It starts as pending." onClose={onClose}>
+    <Modal title={claim ? `Edit claim from ${claim.name}` : "Add a claim"} sub={claim ? "Changes are recorded in the audit log." : "For someone without a portal login. It starts as pending."} onClose={onClose}>
       <div className="grid">
-        <Field label="Person" error={errs.employee_id}><select value={f.employee_id} onChange={(e) => setF({ ...f, employee_id: e.target.value })}><option value="">Choose…</option>
-          {(emps.data || []).filter((e) => e.status !== "EXITED").map((e) => <option key={e.id} value={e.id}>{e.emp_code} {e.name}</option>)}</select></Field>
+        {!claim && <Field label="Person" error={errs.employee_id}><select value={f.employee_id} onChange={(e) => setF({ ...f, employee_id: e.target.value })}><option value="">Choose…</option>
+          {(emps.data || []).filter((e) => e.status !== "EXITED").map((e) => <option key={e.id} value={e.id}>{e.emp_code} {e.name}</option>)}</select></Field>}
         <Field label="Date" error={errs.date}><input type="date" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} /></Field>
         <Field label="Amount (Rs)" error={errs.amount}><input inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
-        <Field label="Category" error={errs.category}><select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}><option value="">Choose…</option>
-          {(set.data?.settings?.claims?.categories || []).map((c: string) => <option key={c}>{c}</option>)}</select></Field>
+        <Field label="Category" error={errs.category}><input list="claimcats" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} placeholder="Choose or type" />
+          <datalist id="claimcats">{(set.data?.settings?.claims?.categories || []).map((c: string) => <option key={c}>{c}</option>)}</datalist></Field>
+        {claim?.status === "APPROVED" && <Field label="Approved amount (Rs)"><input inputMode="decimal" value={f.approved_amount} onChange={(e) => setF({ ...f, approved_amount: e.target.value })} /></Field>}
       </div>
       <Field label="Description" error={errs.description}><input value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
-      <Field label="Receipt" error={errs.file}><input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={(e) => setFile(e.target.files?.[0] || null)} /></Field>
+      <Field label={claim?.has_receipt ? "Replace receipt" : "Receipt"} error={errs.file}><input type="file" onChange={(e) => setFile(e.target.files?.[0] || null)} /></Field>
       {err && <div className="note err">{err}</div>}
       <div className="actions"><button onClick={onClose}>Cancel</button><button className="primary" disabled={!f.employee_id} onClick={async () => {
         setErrs({}); setErr("");
-        try { await api("/api/claims", { body: { ...f, receipt: file ? await readFile(file) : null } }); onDone(); }
+        try {
+          if (claim) await api(`/api/claims/${claim.id}`, { method: "PUT", body: { ...f, receipt: file ? await readFile(file) : undefined } });
+          else await api("/api/claims", { body: { ...f, receipt: file ? await readFile(file) : null } });
+          onDone();
+        }
         catch (x: any) { if (x?.fields) setErrs(x.fields); else setErr(errText(x)); }
-      }}>Add claim</button></div>
+      }}>{claim ? "Save" : "Add claim"}</button></div>
     </Modal>
   );
 }

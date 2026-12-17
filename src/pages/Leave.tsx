@@ -44,7 +44,7 @@ const TAG: Record<string, string> = { APPROVED: "ok", REJECTED: "err", PENDING: 
 function Requests() {
   const { toast, ask } = useApp();
   const reqs = useLoad<any[]>(() => api("/api/leave/requests"));
-  const [add, setAdd] = useState(false);
+  const [add, setAdd] = useState(false), [editR, setEditR] = useState<any>(null);
   const act = async (r: any, decision: string) => {
     let note = "";
     if (decision === "REJECT") { note = window.prompt("Reason for rejecting (shown to the employee)") || ""; if (!note) return; }
@@ -61,31 +61,33 @@ function Requests() {
           <td>{dmy(r.from)}{r.to !== r.from ? ` to ${dmy(r.to)}` : ""}{r.half_day ? " (half day)" : ""}{r.days ? <div className="small muted">{r.days} working day(s)</div> : null}</td><td>{r.reason}</td>
           <td><span className={`tag ${TAG[r.status] || ""}`}>{r.status[0] + r.status.slice(1).toLowerCase()}</span>{r.decision_note && <div className="small muted">{r.decision_note}</div>}</td>
           <td style={{ whiteSpace: "nowrap" }}>{r.status === "PENDING" && <><button onClick={() => act(r, "APPROVE")}>Approve</button> <button className="ghost" onClick={() => act(r, "REJECT")}>Reject</button></>}
+            {(r.status === "PENDING" || r.status === "APPROVED") && <button className="ghost" onClick={() => setEditR(r)}>Edit</button>}
             {r.status === "APPROVED" && <button className="ghost" onClick={() => act(r, "CANCEL")}>Cancel</button>}</td></tr>)}
           {reqs.data && !reqs.data.length && <tr><td colSpan={6} className="muted">No requests yet. Employees apply from the portal.</td></tr>}</tbody></table></div>
       {add && <AddLeave onClose={() => setAdd(false)} onDone={() => { setAdd(false); reqs.reload(); }} />}
+      {editR && <AddLeave req={editR} onClose={() => setEditR(null)} onDone={() => { setEditR(null); reqs.reload(); toast("Leave updated"); }} />}
     </>
   );
 }
-function AddLeave({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+function AddLeave({ onClose, onDone, req }: { onClose: () => void; onDone: () => void; req?: any }) {
   const emps = useLoad<any[]>(() => api("/api/employees"));
-  const [f, setF] = useState<any>({ employee_id: "", from: "", to: "", half_day: false, reason: "", approve: true });
+  const [f, setF] = useState<any>(req ? { employee_id: req.employee_id, from: req.from, to: req.to, half_day: !!req.half_day, reason: req.reason } : { employee_id: "", from: "", to: "", half_day: false, reason: "", approve: true });
   const [errs, setErrs] = useState<Record<string, string>>({}), [err, setErr] = useState("");
   return (
-    <Modal title="Record leave" onClose={onClose}>
+    <Modal title={req ? `Edit leave for ${req.name}` : "Record leave"} sub={req?.status === "APPROVED" ? "Attendance is updated to the new dates." : undefined} onClose={onClose}>
       <div className="grid">
-        <Field label="Person"><select value={f.employee_id} onChange={(e) => setF({ ...f, employee_id: e.target.value })}><option value="">Choose…</option>
-          {(emps.data || []).filter((e) => e.status !== "EXITED").map((e) => <option key={e.id} value={e.id}>{e.emp_code} {e.name}</option>)}</select></Field>
+        {!req && <Field label="Person"><select value={f.employee_id} onChange={(e) => setF({ ...f, employee_id: e.target.value })}><option value="">Choose…</option>
+          {(emps.data || []).filter((e) => e.status !== "EXITED").map((e) => <option key={e.id} value={e.id}>{e.emp_code} {e.name}</option>)}</select></Field>}
         <Field label="From" error={errs.from}><input type="date" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></Field>
         {!f.half_day && <Field label="To" error={errs.to}><input type="date" value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} /></Field>}
       </div>
       <Field label="Reason" error={errs.reason}><input value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} /></Field>
       <label className="check"><input type="checkbox" checked={f.half_day} onChange={(e) => setF({ ...f, half_day: e.target.checked })} /> Half day</label>{" "}
-      <label className="check"><input type="checkbox" checked={f.approve} onChange={(e) => setF({ ...f, approve: e.target.checked })} /> Approve now</label>
+      {!req && <label className="check"><input type="checkbox" checked={f.approve} onChange={(e) => setF({ ...f, approve: e.target.checked })} /> Approve now</label>}
       {err && <div className="note err">{err}</div>}
       <div className="actions"><button onClick={onClose}>Cancel</button><button className="primary" disabled={!f.employee_id} onClick={async () => {
         setErrs({}); setErr("");
-        try { await api("/api/leave/requests", { body: f }); onDone(); } catch (x: any) { if (x?.fields) setErrs(x.fields); else setErr(errText(x)); }
+        try { if (req) await api(`/api/leave/requests/${req.id}`, { method: "PUT", body: f }); else await api("/api/leave/requests", { body: f }); onDone(); } catch (x: any) { if (x?.fields) setErrs(x.fields); else setErr(errText(x)); }
       }}>Save</button></div>
     </Modal>
   );

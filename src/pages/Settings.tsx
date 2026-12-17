@@ -45,7 +45,7 @@ export default function SettingsPage() {
   const [tab, setTab] = useState("company");
   if (error) return <div className="note err">{error}</div>;
   if (!data) return null;
-  const tabs = [...Object.entries(SECTIONS).map(([k, v]) => [k, v.title]), ["statutory", "Statutory rates"], ["components", "Pay components"], ["categories", "Categories"], ["holidays", "Holidays"], ["onboarding", "Onboarding checklist"], ["shifts", "Shifts and check-in"], ["claims", "Expense claims"], ["users", isStandalone() ? "Backup" : isServer() ? "Users and backup" : "Access"]];
+  const tabs = [...Object.entries(SECTIONS).map(([k, v]) => [k, v.title]), ["statutory", "Statutory rates"], ["components", "Pay components"], ["categories", "Categories"], ["holidays", "Holidays"], ["onboarding", "Onboarding checklist"], ["shifts", "Shifts and check-in"], ["claims", "Expense claims"], ["letters", "Letter templates"], ["users", isStandalone() ? "Backup" : isServer() ? "Users and backup" : "Access"]];
   return (
     <>
       <div className="head"><div><h1>Settings</h1><p>Changes apply to months not yet finalised. Finalised months keep the figures they were calculated with.</p></div></div>
@@ -57,6 +57,7 @@ export default function SettingsPage() {
       {tab === "holidays" && <Holidays list={data.holidays} reload={reload} />}
       {tab === "company" && <Logo company={data.settings.company} reload={reload} />}
       {tab === "shifts" && <><Shifts list={data.settings.shifts || []} att={data.settings.attendance} reload={reload} /><Checkin cfg={data.settings.checkin || {}} reload={reload} /></>}
+      {tab === "letters" && <LetterTemplates all={data.settings.letter_templates || {}} reload={reload} />}
       {tab === "claims" && <ClaimSettings cfg={data.settings.claims} reload={reload} />}
       {tab === "onboarding" && <OnboardingTemplate list={data.settings.onboarding_template} reload={reload} />}
       {tab === "users" && (isStandalone() ? <Backup /> : isServer() ? <><ServerUsers /><ServerBackup /></> : <Users />)}
@@ -455,6 +456,38 @@ function ClaimSettings({ cfg, reload }: { cfg: any; reload: () => void }) {
         try { await api("/api/settings/claims", { method: "PUT", body: { categories: cats.split("\n").map((x: string) => x.trim()).filter(Boolean), max_receipt_kb: kb } }); reload(); toast("Saved"); }
         catch (e) { toast(errText(e), true); }
       }}>Save</button></div>
+    </fieldset>
+  );
+}
+
+const LT: [string, string][] = [["OFFER", "Offer letter"], ["APPOINTMENT", "Appointment letter"], ["CONFIRMATION", "Confirmation letter"],
+  ["EXPERIENCE", "Experience certificate"], ["RELIEVING", "Relieving letter"], ["SALARY_CERTIFICATE", "Salary certificate"]];
+function LetterTemplates({ all, reload }: { all: Record<string, any>; reload: () => void }) {
+  const { toast, ask } = useApp();
+  const [type, setType] = useState("OFFER");
+  const [t, setT] = useState<any>(null);
+  useEffect(() => { api<any>(`/api/letters/template?type=${type}`).then(setT).catch(() => {}); }, [type, all]);
+  const save = async (val: any) => {
+    try { await api("/api/settings/letter_templates", { method: "PUT", body: { ...all, [type]: val } }); reload(); toast(val ? "Template saved" : "Back to the built-in wording"); }
+    catch (e) { toast(errText(e), true); }
+  };
+  return (
+    <fieldset style={{ maxWidth: 980 }}><legend>Letter templates</legend>
+      <p style={{ marginTop: 0 }}>Write the firm's own wording for each letter. Fields in curly brackets are filled from the person's record when a letter is drafted; text in [square brackets] is left as a blank to fill each time. Leave the template empty to use the built-in wording.</p>
+      <div className="grid" style={{ alignItems: "end" }}>
+        <Field label="Letter"><select value={type} onChange={(e) => setType(e.target.value)}>{LT.map(([k, l]) => <option key={k} value={k}>{l}{all[k]?.body ? " (custom)" : ""}</option>)}</select></Field>
+      </div>
+      {t && <>
+        <Field label="Subject"><input value={t.subject} onChange={(e) => setT({ ...t, subject: e.target.value })} placeholder="Built-in subject" /></Field>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 230px", gap: 16, marginTop: 12 }}>
+          <Field label="Letter text"><textarea rows={18} value={t.body} onChange={(e) => setT({ ...t, body: e.target.value })} placeholder="Empty: the built-in wording is used" /></Field>
+          <div className="small"><b>Fields you can use</b><ul style={{ paddingLeft: 16, margin: "6px 0 0" }}>{t.tokens.map(([k, l]: string[]) => <li key={k}><code>{`{${k}}`}</code> {l}</li>)}</ul></div>
+        </div>
+        <div className="actions">
+          {all[type]?.body && <button className="ghost" onClick={async () => { if (await ask("Go back to the built-in wording for this letter?")) save(null); }}>Use built-in wording</button>}
+          <button className="primary" onClick={() => save({ subject: t.subject, body: t.body })}>Save template</button>
+        </div>
+      </>}
     </fieldset>
   );
 }

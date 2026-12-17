@@ -163,7 +163,9 @@ function OvertimeDialog({ month, onClose }: { month: string; onClose: () => void
             <td>{r.status === "PENDING" ? <input style={{ width: 80 }} inputMode="numeric" value={mins_[r.employee_id + r.day] ?? String(r.extra_minutes)} onChange={(e) => setMins({ ...mins_, [r.employee_id + r.day]: e.target.value })} /> : r.status === "APPROVED" ? h(r.approved_minutes) : "–"}</td>
             <td><span className={`tag ${r.status === "APPROVED" ? "ok" : r.status === "REJECTED" ? "err" : "warn"}`}>{r.status[0] + r.status.slice(1).toLowerCase()}</span></td>
             <td style={{ whiteSpace: "nowrap" }}>{r.status === "PENDING" ? <><button onClick={() => act(r, "APPROVE")} disabled={!d.data.enabled}>Approve</button> <button className="ghost" onClick={() => act(r, "REJECT")}>Reject</button></>
-              : <button className="ghost" onClick={() => act(r, "UNDO")}>Undo</button>}</td></tr>))}
+              : <>{r.status === "APPROVED" && <button className="ghost" onClick={() => { const v = window.prompt("Minutes to pay as overtime", String(r.approved_minutes)); if (v === null) return; setMins({ ...mins_, [r.employee_id + r.day]: v }); api("/api/overtime/decide", { body: { employee_id: r.employee_id, day: r.day, decision: "APPROVE", minutes: v } }).then(d.reload).catch((e) => toast(errText(e), true)); }}>Change</button>}
+                {r.status === "REJECTED" && <button className="ghost" onClick={() => act(r, "APPROVE")} disabled={!d.data.enabled}>Approve</button>}
+                <button className="ghost" onClick={() => act(r, "UNDO")}>Undo</button></>}</td></tr>))}
           {d.data && !d.data.rows.length && <tr><td colSpan={9} className="muted">No late stays this month.</td></tr>}</tbody>
       </table></div>
       <div className="actions"><button className="primary" onClick={onClose}>Done</button></div>

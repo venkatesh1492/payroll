@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS: any = {
   overtime: { enabled: false, multiplier: 2, days_divisor: 26, hours_per_day: 8, min_minutes: 30,
     note: "Code on Wages, 2019, s.27: overtime beyond normal hours is paid at not less than twice the normal rate of wages. Hourly rate = monthly wages / days divisor / hours per day." },
   shifts: [] as any[],
+  letter_templates: {} as Record<string, { subject: string; body: string }>,
   checkin: { enabled: false, code: "" },
   claims: { categories: ["Travel", "Conveyance", "Food", "Client visit", "Office supplies", "Communication", "Other"], max_receipt_kb: 1500 },
   employer: { pf_code: "TN/MAS/3434141", esic_code: "", pt_number: "", tan: "" },

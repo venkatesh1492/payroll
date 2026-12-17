@@ -160,3 +160,22 @@ export async function checkinPoster(company: any, url: string) {
     "Keep this poster inside the office. If it is copied outside, ask the Admin to issue a new code."], 105, 175, { align: "center" });
   return doc.output("blob") as Blob;
 }
+
+/** Fields a custom letter template can use, written in curly brackets, e.g. {name}. */
+export const TOKENS: [string, string][] = [
+  ["name", "Full name"], ["first_name", "First name"], ["emp_code", "Employee code"], ["designation", "Designation"], ["department", "Department"],
+  ["address", "Employee's address"], ["doj", "Date of joining"], ["dol", "Date of leaving"], ["probation_end", "Probation end date"],
+  ["ctc", "Monthly CTC (Rs)"], ["ctc_words", "Monthly CTC in words"], ["annual_ctc", "Annual CTC (Rs)"], ["breakup", "Monthly salary break-up (one line per component)"],
+  ["firm", "Firm name"], ["firm_address", "Firm address"], ["today", "Today's date"],
+];
+export function fillTemplate(t: string, c: any) {
+  const e = c.e, co = c.company || {};
+  const breakup = c.structure ? Object.entries<number>(c.structure.components).filter(([, v]) => v).map(([k, v]) => `    ${LABELS[k] || k}: Rs ${X.inr(v)}`).join("\n") : "";
+  const v: Record<string, string> = {
+    name: e.name, first_name: String(e.name).split(" ")[0], emp_code: e.emp_code, designation: e.designation || "[designation]", department: e.department || "",
+    address: e.address || "[address]", doj: d(e.doj), dol: e.dol ? d(e.dol) : "[leaving date]", probation_end: e.probation_end ? d(e.probation_end) : "[probation end]",
+    ctc: X.inr(c.ctc), ctc_words: X.words(c.ctc), annual_ctc: X.inr(c.ctc * 12), breakup, firm: co.name || "[firm name]", firm_address: co.address || "",
+    today: d(new Date().toISOString().slice(0, 10)),
+  };
+  return t.replace(/\{([a-z_]+)\}/g, (m, k) => (k in v ? v[k] : m));
+}

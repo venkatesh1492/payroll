@@ -147,25 +147,31 @@ function cleanEmp(b: any, isAdminUser: boolean) {
   if (!b.name) f.name = "Enter the name.";
   if (!b.doj) f.doj = "Enter the joining date.";
   if (!["EMPLOYEE", "PROFESSIONAL", "PARTNER", "ARTICLE"].includes(b.category)) f.category = "Choose a category.";
+  // Format checks only warn: the record is saved as typed and the warning is shown.
+  const w: string[] = [];
   if (b.category === "PARTNER" && b.tds_rate !== null && b.tds_rate !== undefined && b.tds_rate !== "" && ![10, 20].includes(Number(b.tds_rate)))
-    f.tds_rate = "Partner payments: 10%, or 20% if the partner has no PAN.";
+    w.push(`Partner TDS at ${b.tds_rate}%: the usual rate is 10% (20% without PAN). Fine if a lower-deduction certificate applies.`);
   for (const [k, fn] of [["pan", V.checkPan], ["ifsc", V.checkIfsc], ["uan", V.checkUan], ["esi_ip", V.checkEsi]] as const) {
-    const m = fn(String(b[k] || "")); if (m) f[k] = m;
+    const m = fn(String(b[k] || "")); if (m) w.push(m);
   }
-  if (b.bank_account) { const m = V.checkAccount(b.bank_account); if (m) f.bank_account = m; }
+  if (b.bank_account) { const m = V.checkAccount(b.bank_account); if (m) w.push(m); }
   if (b.aadhaar) {
-    const m = V.checkAadhaar(b.aadhaar); if (m) f.aadhaar = m;
+    const m = V.checkAadhaar(b.aadhaar); if (m) w.push(m);
     if (!isAdminUser) f.aadhaar = "Only an Admin can record Aadhaar numbers.";
   }
   if (b.dol && b.dol < b.doj) f.dol = "Leaving date cannot be before joining date.";
-  if (b.tds_rate !== null && b.tds_rate !== undefined && b.tds_rate !== "" && ![0, 2, 10, 20].includes(Number(b.tds_rate))) f.tds_rate = "TDS rate must be 0 (not liable), 2, 10 or 20.";
+  if (b.tds_rate !== null && b.tds_rate !== undefined && b.tds_rate !== "") {
+    const r = Number(b.tds_rate);
+    if (isNaN(r) || r < 0 || r > 100) f.tds_rate = "Enter a TDS rate between 0 and 100.";
+    else if (![0, 2, 10, 20].includes(r)) w.push(`TDS at ${r}%: check this matches a lower-deduction certificate or the applicable section.`);
+  }
   if (b.tds_mode && !["DEDUCT", "FORM149"].includes(b.tds_mode)) f.tds_mode = "Choose whether TDS is deducted.";
   if ((b.category === "PROFESSIONAL" || b.category === "PARTNER") && b.tds_mode === "FORM149") {
-    if (Number(b.tds_rate) === 20) f.tds_mode = "Form 149 needs the payee's PAN and return; not available at the no-PAN rate.";
-    else if (!b.pan) f.tds_mode = "Enter the payee's PAN: Form 149 cannot be filed without it.";
+    if (Number(b.tds_rate) === 20) w.push("Form 149 needs the payee's PAN and return; it isn't normally available at the no-PAN rate.");
+    else if (!b.pan) w.push("Form 149 cannot be filed without the payee's PAN.");
   }
-  if (b.category === "ARTICLE" && b.article_course && !["CA", "CMA"].includes(b.article_course)) f.article_course = "Course must be CA or CMA.";
   if (Object.keys(f).length) throw fieldsErr(f);
+  b.__warnings = w;
 }
 const EMP_FIELDS = ["emp_code", "name", "category", "doj", "dol", "department", "designation", "email", "phone", "bank_name", "ifsc", "pan",
   "pf_member", "pf_on_full_wages", "uan", "esi_ip", "tds_rate", "tds_mode", "article_course", "article_start", "tax_regime", "eps_member", "shift_id", "address"];
@@ -724,10 +730,9 @@ function b64Blob(b64: string, type: string) {
   for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
   return new Blob([a], { type });
 }
-function fileDoc(f: any, maxKb: number) { const c = S.checkFile(f, maxKb); if (!c.value) throw fieldsErr(c.errors); return c.value; }
-function receiptDoc(f: any, cfg: any) { return fileDoc(f, num(cfg?.max_receipt_kb, 1500)); }
-function validClaim(b: any, cfg: any) { const c = S.checkClaim(b, cfg?.categories || []); if (!c.value) throw fieldsErr(c.errors); return c.value; }
-function validLeave(b: any) { const c = S.checkLeave(b); if (!c.value) throw fieldsErr(c.errors); return c.value; }
+function fileDoc(f: any, maxKb: number, types?: string[]) { const c = S.checkFile(f, maxKb, types); if (!c.value) throw fieldsErr(c.errors); return c.value; }
+function validClaim(b: any, cfg: any) { const c = S.checkClaim(b, cfg?.categories || [], true); if (!c.value) throw fieldsErr(c.errors); return c.value; }
+function validLeave(b: any) { const c = S.checkLeave(b, true); if (!c.value) throw fieldsErr(c.errors); return c.value; }
 async function letterContext(id: string, b: any) {
   const e = await getEmp(id);
   const [settings, revs, statutory, comps, prob] = await Promise.all([loadSettings(), revisionsMap(), loadStatutory(), loadComponents(), getDoc(`prob/${id}`)]);
@@ -845,7 +850,7 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     }
     await audit("create", "employee", id, { code: e.emp_code, ctc: e.joining_ctc, already_confirmed: !!b.already_confirmed });
     e._id = id;
-    return empOut(e, [], await getDoc(`prob/${id}`), true);
+    return { ...empOut(e, [], await getDoc(`prob/${id}`), true), warnings: b.__warnings || [] };
   }
   if ((m = R(/^\/employees\/([^/]+)$/))) {
     const id = m[1];
@@ -872,7 +877,7 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
       const { _id, ...doc } = e;
       await setDoc(`emp/${id}`, doc);
       await audit("update", "employee", id, { changes });
-      return handle(`/api/employees/${id}`);
+      return { ...(await handle(`/api/employees/${id}`)), warnings: b.__warnings || [] };
     }
     if (method === "DELETE") {
       requireAdmin();
@@ -1076,7 +1081,8 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
 
   // ---- advances
   if (p === "/api/advances" && method === "GET") {
-    const [advs, emps, fin] = await Promise.all([list("adv"), employees(), finals()]);
+    const [advs, emps, fin, cur] = await Promise.all([list("adv"), employees(), finals(), currentWorkMonth()]);
+    const run = await getDoc(`runs/${cur}`);
     const byId = Object.fromEntries(emps.map((e) => [e._id, e]));
     return advs.sort((a: any, c: any) => (a.given_on < c.given_on ? 1 : -1)).map((a: any) => {
       const recs = Object.entries(fin).filter(([, f]) => f.recoveries?.[a._id]).map(([mo, f]) => ({ month: mo + "-01", amount: Number(f.recoveries[a._id]) }))
@@ -1084,7 +1090,8 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
       const rec = recs.reduce((s, r) => s + r.amount, 0);
       return { id: a._id, employee_id: a.employee_id, emp_code: byId[a.employee_id]?.emp_code || "?", name: byId[a.employee_id]?.name || "(deleted)",
         given_on: a.given_on, amount: Number(a.amount), installment: Number(a.installment), recovery_start: a.recovery_start, note: a.note || "",
-        balance: Number(a.amount) - rec, recoveries: recs };
+        balance: Number(a.amount) - rec, recoveries: recs, work_month: cur, run_open: !!run && !fin[cur],
+        month_override: run?.inputs?.[a.employee_id]?.advance_override ?? null };
     });
   }
   if (p === "/api/advances" && method === "POST") {
@@ -1092,15 +1099,35 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     await getEmp(b.employee_id);
     const amount = Number(b.amount), inst = Number(b.installment);
     let rs = b.recovery_start ? E.monthStart(b.recovery_start) : "";
-    if (!(amount > 0) || !(inst > 0)) throw err(422, "Amount and instalment must be greater than zero.");
-    if (inst > amount) throw err(422, "Instalment cannot exceed the advance amount.");
+    if (!(amount > 0)) throw fieldsErr({ amount: "Enter the amount." });
+    if (!(inst >= 0)) throw fieldsErr({ installment: "Enter the monthly instalment (0 to pause recovery)." });
     if (!b.given_on || !rs) throw err(422, "Enter the date given and the first recovery month.");
-    if (rs < E.monthStart(b.given_on)) throw err(422, "Recovery cannot start before the advance is given.");
-    await assertNoFinalizedFrom(rs, "Recovery would start in a finalised month");
+
     const id = newId();
     await setDoc(`adv/${id}`, { employee_id: b.employee_id, given_on: b.given_on, amount, installment: inst, recovery_start: rs, note: b.note || "", created_by: me().id, created_at: nowIso() });
     await audit("create", "advance", id, { employee_id: b.employee_id, amount, installment: inst, recovery_start: rs });
     return { ok: true };
+  }
+  if ((m = R(/^\/advances\/([^/]+)$/)) && method === "PUT") {
+    requireWrite();
+    const a = await getDoc(`adv/${m[1]}`);
+    if (!a) throw err(404, "Loan not found.");
+    const fin = await finals();
+    const recovered = Object.values(fin).reduce((t: number, f: any) => t + Number(f.recoveries?.[m![1]] || 0), 0);
+    const f: Record<string, string> = {};
+    const amount = b.amount === undefined ? Number(a.amount) : num(b.amount);
+    const inst = b.installment === undefined ? Number(a.installment) : num(b.installment);
+    if (!(amount > 0)) f.amount = "Enter the amount.";
+    else if (amount < recovered) f.amount = `Rs ${X.inr(recovered)} has already been recovered in finalised months; the amount can't be less than that.`;
+    if (!(inst >= 0)) f.installment = "Enter the monthly instalment (0 to pause recovery).";
+    const rs_ = b.recovery_start ? E.monthStart(b.recovery_start) : a.recovery_start;
+    if (Object.keys(f).length) throw fieldsErr(f);
+    const next = { ...a, amount, installment: inst, recovery_start: rs_, given_on: b.given_on || a.given_on, note: b.note ?? a.note ?? "",
+      updated_at: nowIso(), updated_by: me().id };
+    await setDoc(`adv/${m[1]}`, next);
+    await audit("update", "advance", m[1], { old: { amount: a.amount, installment: a.installment, recovery_start: a.recovery_start, given_on: a.given_on, note: a.note },
+      new: { amount, installment: inst, recovery_start: rs_, given_on: next.given_on, note: next.note } });
+    return { ok: true, recovered, balance: amount - recovered };
   }
   if ((m = R(/^\/advances\/([^/]+)$/)) && method === "DELETE") {
     requireAdmin();
@@ -1125,15 +1152,16 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     if (await getDoc(`final/${mon}`)) throw err(409, "This month is finalised. An Admin must reopen it to change inputs.");
     const run = await getDoc(`runs/${mon}`);
     if (!run) throw err(404, "Payroll run not found.");
-    const v: any = {};
+    const old = run.inputs?.[eid] || null;
+    const v: any = { ...(old || {}) };
     for (const k of ["incentive", "conveyance_actual", "arrears", "advance_override"]) {
+      if (!(k in b)) continue;
       const x = b[k];
       if (x !== null && x !== undefined && x !== "") { if (isNaN(Number(x)) || Number(x) < 0) throw err(422, `${k.replace(/_/g, " ")} cannot be negative.`); v[k] = Number(x); }
       else v[k] = null;
     }
-    for (const k of ["arrears_pf", "arrears_esi", "arrears_pt"]) v[k] = b[k] === undefined ? null : b[k];
-    v.remarks = b.remarks || "";
-    const old = run.inputs?.[eid] || null;
+    for (const k of ["arrears_pf", "arrears_esi", "arrears_pt"]) if (k in b) v[k] = b[k] === undefined ? null : b[k];
+    if ("remarks" in b) v.remarks = b.remarks || "";
     await updateDoc(`runs/${mon}`, { inputs: { [eid]: v } });
     await audit("edit_input", "payroll_run", mon, { employee_id: eid, old, new: v });
     return runDetail(mon);
@@ -1559,9 +1587,23 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     const c = validClaim(b, (await loadSettings()).claims);
     const id = newId();
     await setDoc(`exp/${id}`, { ...c, employee_id: b.employee_id, status: "PENDING", submitted_at: nowIso(), submitted_by: me().id, has_receipt: !!b.receipt });
-    if (b.receipt) await setDoc(`rcpt/${id}`, receiptDoc(b.receipt, (await loadSettings()).claims));
+    if (b.receipt) await setDoc(`rcpt/${id}`, fileDoc(b.receipt, 3072, S.OFFICE_TYPES));
     await audit("create", "claim", id, { employee_id: b.employee_id, amount: c.amount });
     return { ok: true, id };
+  }
+  if ((m = R(/^\/claims\/([^/]+)$/)) && method === "PUT") {
+    requireAdmin();
+    const c = await getDoc(`exp/${m[1]}`);
+    if (!c) throw err(404, "Claim not found.");
+    if (c.status === "APPROVED" && (await getDoc(`final/${c.pay_month}`))) throw err(409, `This claim was paid in ${monLabel(c.pay_month + "-01")}, which is finalised. Reopen that month to change it.`);
+    const v = validClaim({ ...c, ...b }, (await loadSettings()).claims);
+    const next: any = { ...c, ...v };
+    if (c.status === "APPROVED" && b.approved_amount !== undefined && b.approved_amount !== "") next.approved_amount = r0(num(b.approved_amount));
+    if (b.receipt) { await setDoc(`rcpt/${m[1]}`, fileDoc(b.receipt, 3072, S.OFFICE_TYPES)); next.has_receipt = true; }
+    await setDoc(`exp/${m[1]}`, next);
+    await audit("update", "claim", m[1], { old: { date: c.date, amount: c.amount, category: c.category, description: c.description, approved_amount: c.approved_amount ?? null },
+      new: { date: next.date, amount: next.amount, category: next.category, description: next.description, approved_amount: next.approved_amount ?? null } });
+    return { ok: true };
   }
   if ((m = R(/^\/claims\/([^/]+)\/decide$/)) && method === "POST") {
     requireAdmin();
@@ -1579,7 +1621,7 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
       await updateDoc(`exp/${m[1]}`, { status: "REJECTED", decided_by: me().id, decided_at: nowIso(), decision_note: b.note });
     } else if (b.decision === "APPROVE") {
       const amt = b.approved_amount === undefined || b.approved_amount === "" ? Number(c.amount) : r0(num(b.approved_amount));
-      if (!(amt > 0) || amt > Number(c.amount)) throw fieldsErr({ approved_amount: "Approve an amount above zero and not more than claimed." });
+      if (!(amt > 0)) throw fieldsErr({ approved_amount: "Approve an amount above zero." });
       const pm = await currentWorkMonth();
       if (await getDoc(`final/${pm}`)) throw err(409, `${monLabel(pm + "-01")} is finalised; start the next month first.`);
       await updateDoc(`exp/${m[1]}`, { status: "APPROVED", approved_amount: amt, pay_month: pm, decided_by: me().id, decided_at: nowIso(), decision_note: b.note || "" });
@@ -1627,7 +1669,7 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     const id = `${mkey(day)}__${b.employee_id}__${day.slice(8)}`;
     if (b.decision === "UNDO") { await delDoc(`ot/${id}`); await audit("undo", "overtime", b.employee_id, { day }); return { ok: true }; }
     const minutes = Math.round(num(b.minutes));
-    if (b.decision === "APPROVE" && !(minutes > 0 && minutes <= 12 * 60)) throw fieldsErr({ minutes: "Approve between 1 minute and 12 hours." });
+    if (b.decision === "APPROVE" && !(minutes > 0 && minutes <= 24 * 60)) throw fieldsErr({ minutes: "Approve between 1 minute and 24 hours." });
     if (!["APPROVE", "REJECT"].includes(b.decision)) throw err(422, "Decision must be APPROVE or REJECT.");
     await setDoc(`ot/${id}`, { employee_id: b.employee_id, day, month: mkey(day), minutes: b.decision === "APPROVE" ? minutes : 0,
       status: b.decision === "APPROVE" ? "APPROVED" : "REJECTED", note: b.note || "", by: me().id, at: nowIso() });
@@ -1650,6 +1692,18 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     await setDoc(`lreq/${id}`, { ...r, employee_id: b.employee_id, status: "PENDING", applied_at: nowIso(), applied_by: me().id });
     if (b.approve) await handle(`/api/leave/requests/${id}/decide`, { method: "POST", body: { decision: "APPROVE" } });
     return { ok: true, id };
+  }
+  if ((m = R(/^\/leave\/requests\/([^/]+)$/)) && method === "PUT") {
+    requireWrite();
+    const r = await getDoc(`lreq/${m[1]}`);
+    if (!r) throw err(404, "Request not found.");
+    const v = validLeave({ ...r, ...b });
+    const wasApproved = r.status === "APPROVED";
+    if (wasApproved) await handle(`/api/leave/requests/${m[1]}/decide`, { method: "POST", body: { decision: "CANCEL" } });
+    await setDoc(`lreq/${m[1]}`, { ...r, ...v, status: wasApproved ? "PENDING" : r.status, edited_at: nowIso(), edited_by: me().id });
+    if (wasApproved) await handle(`/api/leave/requests/${m[1]}/decide`, { method: "POST", body: { decision: "APPROVE" } });
+    await audit("update", "leave_request", m[1], { old: { from: r.from, to: r.to, half_day: r.half_day, reason: r.reason }, new: v });
+    return { ok: true };
   }
   if ((m = R(/^\/leave\/requests\/([^/]+)\/decide$/)) && method === "POST") {
     requireWrite();
@@ -1719,6 +1773,16 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     await audit("publish", "notice", id, { title });
     return { ok: true };
   }
+  if ((m = R(/^\/notices\/([^/]+)$/)) && method === "PUT") {
+    requireWrite();
+    const n = await getDoc(`notice/${m[1]}`);
+    if (!n) throw err(404, "Notice not found.");
+    const title = String(b.title ?? n.title).trim().slice(0, 120), body = String(b.body ?? n.body).trim().slice(0, 5000);
+    if (!title || !body) throw fieldsErr({ ...(title ? {} : { title: "Give the notice a title." }), ...(body ? {} : { body: "Write the notice." }) });
+    await setDoc(`notice/${m[1]}`, { ...n, title, body, pinned: b.pinned ?? n.pinned, expires_on: b.expires_on === undefined ? n.expires_on : b.expires_on || null, edited_at: nowIso() });
+    await audit("update", "notice", m[1], { title });
+    return { ok: true };
+  }
   if ((m = R(/^\/notices\/([^/]+)$/)) && method === "DELETE") { requireWrite(); await delDoc(`notice/${m[1]}`); await audit("delete", "notice", m[1]); return { ok: true }; }
 
   // ================================================================== employee documents
@@ -1729,7 +1793,7 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
   if (p === "/api/documents" && method === "POST") {
     requireWrite();
     await getEmp(b.employee_id);
-    const f = fileDoc(b.file, 2048);
+    const f = fileDoc(b.file, 3072, S.OFFICE_TYPES);
     const id = newId();
     await setDoc(`edocdata/${id}`, { b64: f.b64 });
     await setDoc(`edoc/${id}`, { employee_id: b.employee_id, title: String(b.title || f.name).slice(0, 120), name: f.name, type: f.type, size: f.size,
@@ -1743,6 +1807,14 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     await saveFile(d.name, b64Blob(data.b64, d.type));
     return "";
   }
+  if ((m = R(/^\/documents\/([^/]+)$/)) && method === "PUT") {
+    requireWrite();
+    const d = await getDoc(`edoc/${m[1]}`);
+    if (!d) throw err(404, "Document not found.");
+    await updateDoc(`edoc/${m[1]}`, { title: String(b.title ?? d.title).slice(0, 120), visible_to_employee: b.visible_to_employee ?? d.visible_to_employee });
+    await audit("update", "document", m[1], { title: b.title, visible_to_employee: b.visible_to_employee });
+    return { ok: true };
+  }
   if ((m = R(/^\/documents\/([^/]+)$/)) && method === "DELETE") {
     requireAdmin(); await delDoc(`edoc/${m[1]}`); await delDoc(`edocdata/${m[1]}`); await audit("delete", "document", m[1]); return { ok: true };
   }
@@ -1754,7 +1826,20 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
   }
   if (p === "/api/letters/draft" && method === "POST") {
     requireAdmin();
-    return L.draftLetter(b.type, await letterContext(b.employee_id, b));
+    const ctx = await letterContext(b.employee_id, b);
+    const base = L.draftLetter(b.type, ctx);
+    const custom = ctx.settings.letter_templates?.[b.type];
+    if (custom?.body) {
+      const body = L.fillTemplate(custom.body, ctx), subject = custom.subject ? L.fillTemplate(custom.subject, ctx) : base.subject;
+      return { ...base, body, subject, placeholders: L.hasPlaceholders(body), custom: true };
+    }
+    return base;
+  }
+  if (p === "/api/letters/template" && method === "GET") {
+    requireAdmin();
+    const s_ = await loadSettings();
+    const t = s_.letter_templates?.[q.get("type") || ""];
+    return { custom: !!t?.body, subject: t?.subject || "", body: t?.body || "", tokens: L.TOKENS };
   }
   if (p === "/api/letters" && method === "POST") {
     requireAdmin();
@@ -1762,7 +1847,7 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
     if (!L.LETTER_TYPES[b.type]) throw err(422, "Unknown letter type.");
     const body = String(b.body || "").trim();
     if (body.length < 40) throw fieldsErr({ body: "The letter text is too short." });
-    if (L.hasPlaceholders(body)) throw fieldsErr({ body: "Replace the text in [square brackets] before issuing." });
+    if (L.hasPlaceholders(body) && !b.allow_placeholders) throw fieldsErr({ body: "Replace the text in [square brackets] before issuing, or confirm you want to issue it as it is." });
     if (!String(b.signatory || "").trim()) throw fieldsErr({ signatory: "Enter who signs the letter." });
     const id = randomToken(16);
     const all = await list("letter");
@@ -1772,7 +1857,11 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
       body, ref_no: ref, letter_date: b.letter_date || today(), issued_at: nowIso(), issued_by: me().id, issued_by_name: me().name,
       signatory: String(b.signatory || "").slice(0, 80), signatory_title: String(b.signatory_title || "").slice(0, 80), status: "ISSUED", visible_to_employee: b.visible_to_employee !== false };
     await setDoc(`letter/${id}`, doc);
-    await audit("issue", "letter", id, { employee_id: e._id, type: b.type, ref_no: ref });
+    await audit("issue", "letter", id, { employee_id: e._id, type: b.type, ref_no: ref, replaces: b.replaces || null });
+    if (b.replaces) {
+      const old = await getDoc(`letter/${b.replaces}`);
+      if (old && old.status === "ISSUED") await updateDoc(`letter/${b.replaces}`, { status: "REVOKED", revoked_at: nowIso(), revoked_by: me().id, revoke_reason: `Replaced by ${ref}`, replaced_by: id });
+    }
     return { id, ...doc };
   }
   if ((m = R(/^\/letters\/([^/]+)\/pdf$/))) {
@@ -1972,7 +2061,7 @@ function validateSetting(key: string, v: any) {
   }
   if (key === "overtime") {
     for (const f of ["multiplier", "days_divisor", "hours_per_day", "min_minutes"]) if (f in v) { if (!(Number(v[f]) >= 0)) bad(f); v[f] = Number(v[f]); }
-    if ("multiplier" in v && v.multiplier < 2) bad("the Code on Wages requires at least twice the normal rate (multiplier 2)");
+    if ("multiplier" in v && v.multiplier < 1) bad("multiplier must be at least 1");
     if ("days_divisor" in v && !(v.days_divisor >= 1 && v.days_divisor <= 31)) bad("days divisor must be 1 to 31");
     if ("hours_per_day" in v && !(v.hours_per_day >= 1 && v.hours_per_day <= 12)) bad("hours per day must be 1 to 12");
     if ("enabled" in v) v.enabled = !!v.enabled;

@@ -10,6 +10,7 @@ export function Letters({ e }: { e: any }) {
   const { isAdmin, toast, ask } = useApp();
   const list = useLoad<any[]>(() => api(`/api/letters?employee_id=${e.id}`), [e.id]);
   const [draft, setDraft] = useState<any>(null);
+  const [replaces, setReplaces] = useState<string | null>(null);
   const start = async (type: string) => { try { setDraft(await api("/api/letters/draft", { body: { type, employee_id: e.id } })); } catch (x) { toast(errText(x), true); } };
   return (
     <>
@@ -19,6 +20,7 @@ export function Letters({ e }: { e: any }) {
         <tbody>{(list.data || []).map((l) => <tr key={l.id}><td>{l.title}</td><td>{l.ref_no}</td><td>{dmy(l.letter_date)}</td><td>{l.issued_by_name}</td>
           <td><span className={`tag ${l.status === "ISSUED" ? "ok" : "err"}`}>{l.status === "ISSUED" ? "Issued" : "Revoked"}</span>{l.revoke_reason && <div className="small muted">{l.revoke_reason}</div>}</td>
           <td style={{ whiteSpace: "nowrap" }}><button onClick={() => download(`/api/letters/${l.id}/pdf`).catch((x) => toast(errText(x), true))}>PDF</button>{" "}
+            {isAdmin && l.status === "ISSUED" && <button className="ghost" onClick={() => { setReplaces(l.id); setDraft({ type: l.type, title: l.title, subject: l.subject, body: l.body, signatory: l.signatory, signatory_title: l.signatory_title }); }}>Edit and reissue</button>}
             {isAdmin && l.status === "ISSUED" && <button className="ghost" onClick={async () => {
               const reason = window.prompt("Why is this letter being revoked? (The check page will show it as revoked.)");
               if (!reason) return;
@@ -26,17 +28,18 @@ export function Letters({ e }: { e: any }) {
               try { await api(`/api/letters/${l.id}/revoke`, { body: { reason } }); list.reload(); } catch (x) { toast(errText(x), true); }
             }}>Revoke</button>}</td></tr>)}
           {list.data && !list.data.length && <tr><td colSpan={6} className="muted">No letters issued yet.</td></tr>}</tbody></table></div>
-      {draft && <IssueLetter e={e} draft={draft} onClose={() => setDraft(null)} onDone={(id) => { setDraft(null); list.reload(); download(`/api/letters/${id}/pdf`).catch(() => {}); }} />}
+      {draft && <IssueLetter e={e} draft={draft} replaces={replaces} onClose={() => { setDraft(null); setReplaces(null); }} onDone={(id) => { setDraft(null); setReplaces(null); list.reload(); download(`/api/letters/${id}/pdf`).catch(() => {}); }} />}
     </>
   );
 }
 
-function IssueLetter({ e, draft, onClose, onDone }: { e: any; draft: any; onClose: () => void; onDone: (id: string) => void }) {
+function IssueLetter({ e, draft, onClose, onDone, replaces }: { e: any; draft: any; onClose: () => void; onDone: (id: string) => void; replaces?: string | null }) {
+  const { ask } = useApp();
   const [f, setF] = useState({ subject: draft.subject, body: draft.body, letter_date: new Date().toISOString().slice(0, 10), signatory: draft.signatory, signatory_title: draft.signatory_title, visible_to_employee: true });
   const [errs, setErrs] = useState<Record<string, string>>({}), [err, setErr] = useState("");
   const left = (f.body.match(/\[[^\]]{2,60}\]/g) || []);
   return (
-    <Modal wide title={`${draft.title} for ${e.name}`} sub="Edit the text as needed. Replace everything in [square brackets] before issuing. Issued letters cannot be edited, only revoked." onClose={onClose}>
+    <Modal wide title={`${draft.title} for ${e.name}`} sub={replaces ? "Issuing this creates a new reference and QR code; the earlier letter is marked as replaced, so anyone checking it is told." : "Edit the text as needed. Text in [square brackets] is a blank to fill."} onClose={onClose}>
       <div className="grid">
         <Field label="Letter date"><input type="date" value={f.letter_date} onChange={(x) => setF({ ...f, letter_date: x.target.value })} /></Field>
         <Field label="Signed by" error={errs.signatory}><input value={f.signatory} onChange={(x) => setF({ ...f, signatory: x.target.value })} placeholder="Name" /></Field>
@@ -44,14 +47,15 @@ function IssueLetter({ e, draft, onClose, onDone }: { e: any; draft: any; onClos
       </div>
       <Field label="Subject"><input value={f.subject} onChange={(x) => setF({ ...f, subject: x.target.value })} /></Field>
       <Field label="Letter text" error={errs.body}><textarea rows={16} value={f.body} onChange={(x) => setF({ ...f, body: x.target.value })} style={{ fontFamily: "inherit" }} /></Field>
-      {left.length > 0 && <div className="note warn">Still to fill: {left.join(", ")}</div>}
+      {left.length > 0 && <div className="note warn">Blanks still in the text: {left.join(", ")}</div>}
       <label className="check"><input type="checkbox" checked={f.visible_to_employee} onChange={(x) => setF({ ...f, visible_to_employee: x.target.checked })} /> Show on the employee's portal</label>
       {err && <div className="note err">{err}</div>}
-      <div className="actions"><button onClick={onClose}>Cancel</button><button className="primary" disabled={left.length > 0} onClick={async () => {
+      <div className="actions"><button onClick={onClose}>Cancel</button><button className="primary" onClick={async () => {
         setErrs({}); setErr("");
-        try { const r = await api<any>("/api/letters", { body: { ...f, type: draft.type, employee_id: e.id } }); onDone(r.id); }
+        if (left.length && !(await ask(`The letter still has ${left.length} blank(s) in [square brackets]. Issue it anyway?`, { confirmLabel: "Issue as it is" }))) return;
+        try { const r = await api<any>("/api/letters", { body: { ...f, type: draft.type, employee_id: e.id, allow_placeholders: left.length > 0, replaces: replaces || undefined } }); onDone(r.id); }
         catch (x: any) { if (x?.fields) setErrs(x.fields); else setErr(errText(x)); }
-      }}>Issue letter</button></div>
+      }}>{replaces ? "Issue replacement" : "Issue letter"}</button></div>
     </Modal>
   );
 }
@@ -67,9 +71,11 @@ export function Documents({ e }: { e: any }) {
         <tbody>{(list.data || []).map((d) => <tr key={d.id}><td>{d.title}</td><td className="small">{d.name} ({Math.round(d.size / 1024)} KB)</td><td>{dmy(d.uploaded_at)}</td>
           <td>{d.source === "EMPLOYEE" ? "Employee" : d.uploaded_by_name}</td><td>{d.visible_to_employee ? "Yes" : "No"}</td>
           <td style={{ whiteSpace: "nowrap" }}><button onClick={() => download(`/api/documents/${d.id}`).catch((x) => toast(errText(x), true))}>Download</button>{" "}
+            <button className="ghost" onClick={async () => { const t = window.prompt("Document title", d.title); if (t === null) return; await api(`/api/documents/${d.id}`, { method: "PUT", body: { title: t } }); list.reload(); }}>Rename</button>
+            <button className="ghost" onClick={async () => { await api(`/api/documents/${d.id}`, { method: "PUT", body: { visible_to_employee: !d.visible_to_employee } }); list.reload(); }}>{d.visible_to_employee ? "Hide from employee" : "Show to employee"}</button>
             {isAdmin && <button className="ghost" onClick={async () => { if (!(await ask(`Delete ${d.title}?`, { danger: true, confirmLabel: "Delete" }))) return; await api(`/api/documents/${d.id}`, { method: "DELETE" }); list.reload(); }}>Delete</button>}</td></tr>)}
           {list.data && !list.data.length && <tr><td colSpan={6} className="muted">No documents yet.</td></tr>}</tbody></table></div>
-      {up && <UploadDoc onClose={() => setUp(false)} onDone={() => { setUp(false); list.reload(); }}
+      {up && <UploadDoc office onClose={() => setUp(false)} onDone={() => { setUp(false); list.reload(); }}
         extra={<label className="check"><input type="checkbox" checked={vis} onChange={(x) => setVis(x.target.checked)} /> Show on the employee's portal</label>}
         send={(b) => api("/api/documents", { body: { ...b, employee_id: e.id, visible_to_employee: vis } })} />}
     </>

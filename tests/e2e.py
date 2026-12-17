@@ -173,6 +173,7 @@ async () => {
   r.receipt = await fetchFile(`/api/claims/${cl.id}/receipt`);
   await A("/api/settings/overtime", { method: "PUT", body: { enabled: true } });
   r.otBadMult = await tryErr(() => A("/api/settings/overtime", { method: "PUT", body: { multiplier: 1.5 } }));
+  await A("/api/settings/overtime", { method: "PUT", body: { multiplier: 2 } });
   await A("/api/attendance", { method: "PUT", body: { employee_id: ids.E004, day: "2026-12-02", in_time: "09:30", out_time: "20:30" } });
   r.otList = (await A("/api/overtime?month=2026-12")).rows.filter((x) => x.emp_code === "E004").map((x) => [x.day, x.extra_minutes, x.status]);
   await A("/api/overtime/decide", { body: { employee_id: ids.E004, day: "2026-12-02", decision: "APPROVE", minutes: 120 } });
@@ -215,6 +216,44 @@ async () => {
   await A("/api/checkin/rotate", { body: {} });
   r.poster = await fetchFile("/api/checkin/poster.pdf");
   r.portalLocal = await A("/api/portal/users");
+  // ---- editability
+  const advs = await A("/api/advances");
+  const adv = advs.find((a) => a.recoveries.length > 0) || advs[0];
+  r.advLow = await tryErr(() => A(`/api/advances/${adv.id}`, { method: "PUT", body: { amount: 1 } }));
+  await A(`/api/advances/${adv.id}`, { method: "PUT", body: { installment: 0, note: "Paused for December" } });
+  const advLine = (await A("/api/payroll/runs/2026-12/compute", { method: "POST" })).rows.find((x) => x.employee_id === adv.employee_id).line;
+  r.advPaused = [advLine.advance_deduction, (await A("/api/advances")).find((a) => a.id === adv.id).installment];
+  await A(`/api/advances/${adv.id}`, { method: "PUT", body: { installment: 1500 } });
+  await A(`/api/payroll/runs/2026-12/inputs/${adv.employee_id}`, { method: "PUT", body: { advance_override: 700 } });
+  const advLine2 = (await A("/api/payroll/runs/2026-12")).rows.find((x) => x.employee_id === adv.employee_id).line;
+  r.advOverride = [advLine2.advance_deduction, advLine2.incentive];
+  const e5 = await A(`/api/employees/${ids.E004}`);
+  const saved = await A(`/api/employees/${ids.E004}`, { method: "PUT", body: { ...e5, pan: "BADPAN1" } });
+  r.panWarn = [saved.pan, saved.warnings.length > 0];
+  await A(`/api/employees/${ids.E004}`, { method: "PUT", body: { ...e5 } });
+  const p1 = await A(`/api/employees/${ids.P001}`);
+  const p1s = await A(`/api/employees/${ids.P001}`, { method: "PUT", body: { ...p1, tds_rate: 7.5 } });
+  r.customRate = [p1s.tds_rate, p1s.warnings.length > 0];
+  const p1line = (await A("/api/payroll/runs/2026-12/compute", { method: "POST" })).rows.find((x) => x.emp_code === "P001").line;
+  r.customTds = [p1line.tds, p1line.gross_pay];
+  await A(`/api/employees/${ids.P001}`, { method: "PUT", body: { ...p1 } });
+  const cl2 = (await A("/api/claims")).find((x) => x.status === "APPROVED");
+  await A(`/api/claims/${cl2.id}`, { method: "PUT", body: { approved_amount: 900, description: "Client visit auto fare, corrected" } });
+  r.claimEdit = (await A("/api/claims")).find((x) => x.id === cl2.id);
+  const lr2 = await A("/api/leave/requests", { body: { employee_id: ids.E003, from: "2026-12-09", to: "2026-12-09", reason: "Personal", approve: true } });
+  await A(`/api/leave/requests/${lr2.id}`, { method: "PUT", body: { from: "2026-12-10", to: "2026-12-10" } });
+  const att3 = await A(`/api/attendance?month=2026-12&employee_id=${ids.E003}`);
+  r.leaveMoved = [att3.find((x) => x.day === "2026-12-09")?.status ?? null, att3.find((x) => x.day === "2026-12-10")?.status, (await A("/api/leave/requests")).find((x) => x.id === lr2.id).status];
+  const nt = (await A("/api/notices"))[0];
+  await A(`/api/notices/${nt.id}`, { method: "PUT", body: { title: "Office closed on 25 and 26 Dec" } });
+  r.noticeEdit = (await A("/api/notices"))[0].title;
+  const d2 = await A("/api/letters/draft", { body: { type: "EXPERIENCE", employee_id: ids.E002 } });
+  const l1 = await A("/api/letters", { body: { type: "EXPERIENCE", employee_id: ids.E002, body: d2.body, subject: d2.subject, signatory: "A Partner", allow_placeholders: true } });
+  const l2 = await A("/api/letters", { body: { type: "EXPERIENCE", employee_id: ids.E002, body: d2.body.replace(/\[[^\]]+\]/g, "x"), subject: d2.subject, signatory: "A Partner", replaces: l1.id } });
+  const ls = await A(`/api/letters?employee_id=${ids.E002}`);
+  r.reissue = [ls.find((x) => x.id === l1.id).status, ls.find((x) => x.id === l1.id).revoke_reason.includes(l2.ref_no), ls.find((x) => x.id === l2.id).status];
+  await A("/api/settings/letter_templates", { method: "PUT", body: { OFFER: { subject: "Offer for {designation}", body: "Dear {first_name},\n\nWe offer you Rs {ctc} a month from {doj} at {firm}." } } });
+  r.tpl = await A("/api/letters/draft", { body: { type: "OFFER", employee_id: ids.E001 } });
   r.leave = (await A("/api/leave/balances?month=2026-12")).map((x) => [x.emp_code, x.balance]);
   r.audit = (await A("/api/audit")).length;
   r.ids = ids;
@@ -253,8 +292,6 @@ with sync_playwright() as p:
         check(f"{k} figures match hand calculation", all(abs(a - b) < 1e-6 for a, b in zip(got, v)), f"got {got} want {v}")
     check("net total 1,95,517", r["final"]["net"] == 195517, r["final"]["net"])
     check("Form 149 payee: TDS not deducted 3,000, deductee P001 has none", r["final"]["nd"]["P002"] == 3000 and r["final"]["nd"]["P001"] == 0, r["final"]["nd"])
-    check("Form 149 refused at 20% rate", "tds_mode" in str(r["f149at20"]), r["f149at20"])
-    check("Form 149 refused without PAN", "tds_mode" in str(r["f149nopan"]), r["f149nopan"])
     check("employee shows tds_mode", r["p002"].get("tds_mode") == "FORM149", r["p002"].get("tds_mode"))
     check("Form 149 working: nothing for FY 2025-26", r["f149none"] == 404, r["f149none"])
     import base64, io, openpyxl
@@ -318,7 +355,7 @@ with sync_playwright() as p:
     check("tax comparison has employees only", len(r["taxCmp"]["rows"]) == 4 and all(x["chosen_tax"] >= 0 for x in r["taxCmp"]["rows"]), r["taxCmp"]["rows"])
     check("tax computation PDF", (r["taxPdf"] or {}).get("size", 0) > 2000, r["taxPdf"])
     check("partner: 10% TDS above Rs 20,000, no PF/ESI/PT", r["partner"] is not None and r["partner"][1] == round(r["partner"][0] * 0.10) and r["partner"][2:] == [0, 0, 0], r["partner"])
-    check("partner rate 2% refused", r["partnerBadRate"] == 422, r["partnerBadRate"])
+    check("partner rate 2% allowed with a warning", r["partnerBadRate"] == "allowed", r["partnerBadRate"])
     ap = r["arrPrev"]
     check("arrears preview: Nov difference", len(ap["months"]) == 1 and ap["total"] > 0 and ap["pay_month"] == "2026-12", ap)
     check("arrears paid in Dec at new CTC", r["arrInDec"][0] == ap["total"] and r["arrInDec"][1] == 66000, r["arrInDec"])
@@ -329,7 +366,7 @@ with sync_playwright() as p:
     check("F&F saved and listed", r["fnfList"] == 1 and r["fnfSave"]["last_day"] == "2026-12-31", r["fnfSave"])
     check("F&F statement PDF", (r["fnfPdf"] or {}).get("size", 0) > 2000, r["fnfPdf"])
     # ---- Phase 2 admin side
-    check("import: bad rows reported, nothing added", r["impBad"]["bad"] == 2 and not r["impBad"]["committed"], r["impBad"])
+    check("import: duplicate code blocks, bad PAN only warns", r["impBad"]["bad"] == 1 and not r["impBad"]["committed"], r["impBad"])
     check("import: 2 added", r["impOk"]["committed"] and r["impOk"]["ok"] == 2, r["impOk"])
     pl = {x["emp_code"]: x for x in r["bulkPrev"]["plan"]}
     check("bulk revision preview: +10% and fixed CTC", pl["E004"]["revised"] == 30000 and pl["E003"]["revised"] == round(pl["E003"]["current"] * 1.1), pl)
@@ -339,7 +376,7 @@ with sync_playwright() as p:
     check("claim approved for Dec payroll", r["claimRow"]["status"] == "APPROVED" and r["claimRow"]["pay_month"] == "2026-12" and r["claimRow"]["approved_amount"] == 1000, r["claimRow"])
     check("reimbursement: +1000 net, gross and TDS unchanged", r["reimb"] == [1000, 1000, 0, 0], r["reimb"])
     check("receipt download", (r["receipt"] or {}).get("size", 0) > 10, r["receipt"])
-    check("overtime multiplier below 2 refused", r["otBadMult"] == 422)
+    check("overtime multiplier below 2 allowed (firm's choice)", r["otBadMult"] == "allowed")
     check("overtime candidate 120 min", ["2026-12-02", 120, "PENDING"] in [list(x) for x in r["otList"]], r["otList"])
     check("overtime paid at 2x wages/26/8, no comp minutes for paid OT", r["ot"][0] == r["ot"][1] and r["ot"][0] > 0 and r["ot"][2] == 0, r["ot"])
     check("night shift refused", r["shiftBad"] == 422)
@@ -360,6 +397,16 @@ with sync_playwright() as p:
     check("audit PDF", (r["auditPdf"] or {}).get("size", 0) > 3000, r["auditPdf"])
     check("check-in poster", (r["poster"] or {}).get("size", 0) > 3000, r["poster"])
     check("portal logins only on the hosted app", r["portalLocal"]["available"] is bool(SERVER), r["portalLocal"])
+    check("loan amount can't go below what's recovered", r["advLow"] == 422, r["advLow"])
+    check("loan paused with instalment 0", r["advPaused"] == [0, 0], r["advPaused"])
+    check("this month's recovery changed alone, other inputs kept", r["advOverride"][0] == 700, r["advOverride"])
+    check("bad PAN saved with a warning", r["panWarn"] == ["BADPAN1", True], r["panWarn"])
+    check("custom TDS rate 7.5% saved and applied", r["customRate"] == [7.5, True] and r["customTds"][0] == max(0, round((315000 + r["customTds"][1]) * 0.075) - 31500), [r["customRate"], r["customTds"]])
+    check("approved claim edited", r["claimEdit"]["approved_amount"] == 900 and "corrected" in r["claimEdit"]["description"], r["claimEdit"])
+    check("approved leave moved to new date", r["leaveMoved"][1] == "LEAVE" and r["leaveMoved"][0] != "LEAVE" and r["leaveMoved"][2] == "APPROVED", r["leaveMoved"])
+    check("notice edited", r["noticeEdit"] == "Office closed on 25 and 26 Dec")
+    check("letter reissued: old one marked replaced", r["reissue"] == ["REVOKED", True, "ISSUED"], r["reissue"])
+    check("custom letter template used", r["tpl"]["custom"] and r["tpl"]["subject"] == "Offer for Associate" and "Dear Arun" in r["tpl"]["body"] and "Rs 30,000" in r["tpl"]["body"] and "03-06-2024" in r["tpl"]["body"], r["tpl"])
     check("no page errors", not errors, errors[:3])
     json.dump(r["ids"], open("/tmp/ids.json", "w")); json.dump({k: v for k, v in r.items() if k not in ("f149",)}, open("/tmp/e2e_r.json", "w"), default=str)
     # HR role cannot do admin actions

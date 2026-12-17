@@ -18,6 +18,7 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
   } : blank);
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [shifts, setShifts] = useState<any[]>([]);
+  const [customRate, setCustomRate] = useState(false);
   useEffect(() => { api<any>("/api/settings").then((r) => setShifts(r.settings.shifts || [])).catch(() => {}); }, []);
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
@@ -54,7 +55,7 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
     }
     try {
       const e = await api(editing ? `/api/employees/${initial.id}` : "/api/employees", { method: editing ? "PUT" : "POST", body });
-      toast(editing ? "Changes saved" : `${e.name} added`);
+      toast((editing ? "Changes saved" : `${e.name} added`) + (e.warnings?.length ? `. Check: ${e.warnings.join(" ")}` : ""), !!e.warnings?.length);
       onSaved(e);
     } catch (ex) {
       if (ex instanceof ApiError && ex.fields) setErrs(ex.fields);
@@ -128,12 +129,14 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
         <fieldset><legend>TDS on partner remuneration</legend>
           <div className="grid">
             <Field label="TDS rate" error={errs.tds_rate || (f.tds_rate === "" ? "Required before payroll" : undefined)}>
-              <select value={f.tds_rate} onChange={(e) => setF({ ...f, tds_rate: e.target.value, tds_mode: "DEDUCT" })}>
+              <select value={["", "10", "20"].includes(String(f.tds_rate)) && !customRate ? f.tds_rate : "custom"} onChange={(e) => { if (e.target.value === "custom") { setCustomRate(true); return; } setCustomRate(false); setF({ ...f, tds_rate: e.target.value, tds_mode: "DEDUCT" }); }}>
                 <option value="">Choose…</option>
                 <option value="10">10%, partner remuneration (s.393(3), earlier s.194T)</option>
                 <option value="20">20%, no PAN</option>
+                <option value="custom">Other rate (e.g. lower-deduction certificate)…</option>
               </select>
             </Field>
+            {(customRate || !["", "10", "20"].includes(String(f.tds_rate))) && <Field label="Rate (%)"><input inputMode="decimal" value={f.tds_rate} onChange={set("tds_rate")} /></Field>}
           </div>
           <p className="small muted" style={{ margin: "8px 0 0", maxWidth: "68ch" }}>TDS applies once the year's salary, remuneration, commission, bonus and interest to the partner exceed Rs 20,000. Remuneration is deductible to the LLP only within the partnership deed and the section 40(b) limits (earlier Act); check the deed before payment.</p>
         </fieldset>
@@ -142,15 +145,17 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
         <fieldset><legend>TDS on fees</legend>
           <div className="grid">
             <Field label="TDS rate" error={errs.tds_rate || (f.tds_rate === "" ? "Required before payroll" : undefined)}>
-              <select value={f.tds_rate} onChange={(e) => setF({ ...f, tds_rate: e.target.value, tds_mode: e.target.value === "20" ? "DEDUCT" : f.tds_mode })}>
+              <select value={["", "10", "2", "20", "0"].includes(String(f.tds_rate)) && !customRate ? f.tds_rate : "custom"} onChange={(e) => { if (e.target.value === "custom") { setCustomRate(true); return; } setCustomRate(false); setF({ ...f, tds_rate: e.target.value, tds_mode: e.target.value === "20" ? "DEDUCT" : f.tds_mode }); }}>
                 <option value="">Choose…</option>
                 <option value="10">10%, professional services</option>
                 <option value="2">2%, technical services</option>
                 <option value="20">20%, no PAN</option>
                 <option value="0">Not liable (no TDS)</option>
+                <option value="custom">Other rate (e.g. lower-deduction certificate)…</option>
               </select>
             </Field>
-            {(f.tds_rate === "10" || f.tds_rate === "2") && (
+            {(customRate || !["", "10", "2", "20", "0"].includes(String(f.tds_rate))) && <Field label="Rate (%)"><input inputMode="decimal" value={f.tds_rate} onChange={set("tds_rate")} /></Field>}
+            {Number(f.tds_rate) > 0 && f.tds_rate !== "20" && (
               <Field label="Deduction" error={errs.tds_mode}>
                 <select value={f.tds_mode} onChange={set("tds_mode")}>
                   <option value="DEDUCT">Deduct from every payment</option>
@@ -159,7 +164,7 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
               </Field>
             )}
           </div>
-          {f.tds_mode === "FORM149" && (f.tds_rate === "10" || f.tds_rate === "2") && (
+          {f.tds_mode === "FORM149" && Number(f.tds_rate) > 0 && (
             <p className="small muted" style={{ margin: "8px 0 0", maxWidth: "68ch" }}>The full fee is paid. Each month records the TDS that was not deducted, and Payroll gives you a Form 149 working with interest at 1% a month. You will need the payee's return acknowledgement and an accountant's certificate.</p>
           )}
         </fieldset>
@@ -168,7 +173,7 @@ export default function EmployeeForm({ initial, onSaved, onCancel }: { initial?:
         <fieldset><legend>Articleship</legend>
           <div className="grid">
             <Field label="Course" error={errs.article_course}>
-              <select value={f.article_course} onChange={set("article_course")}><option value="">Choose…</option><option>CA</option><option>CMA</option></select>
+              <input list="courses" value={f.article_course} onChange={set("article_course")} placeholder="CA, CMA or other" /><datalist id="courses"><option>CA</option><option>CMA</option><option>CS</option></datalist>
             </Field>
             {F("article_start", "Articleship started on", { type: "date" })}
           </div>

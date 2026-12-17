@@ -251,13 +251,13 @@ function Docs({ d, reload }: { d: any; reload: () => void }) {
   );
 }
 
-export function UploadDoc({ onClose, onDone, send, extra }: { onClose: () => void; onDone: () => void; send: (b: any) => Promise<any>; extra?: React.ReactNode }) {
+export function UploadDoc({ onClose, onDone, send, extra, office }: { onClose: () => void; onDone: () => void; send: (b: any) => Promise<any>; extra?: React.ReactNode; office?: boolean }) {
   const [title, setTitle] = useState(""), [file, setFile] = useState<File | null>(null);
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   return (
-    <Modal title="Upload a document" sub="PDF, JPG, PNG or WEBP, up to 2 MB." onClose={onClose}>
+    <Modal title="Upload a document" sub={office ? "PDF, images, Word, Excel, CSV, text or ZIP, up to 3 MB." : "PDF, JPG, PNG or WEBP, up to 2 MB."} onClose={onClose}>
       <Field label="Title"><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="For example, Degree certificate" /></Field>
-      <Field label="File"><input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={(e) => setFile(e.target.files?.[0] || null)} /></Field>
+      <Field label="File"><input type="file" accept={office ? undefined : "application/pdf,image/jpeg,image/png,image/webp"} onChange={(e) => setFile(e.target.files?.[0] || null)} /></Field>
       {extra}
       {err && <div className="note err">{err}</div>}
       <div className="actions"><button onClick={onClose}>Cancel</button><button className="primary" disabled={!file || busy} onClick={async () => {
