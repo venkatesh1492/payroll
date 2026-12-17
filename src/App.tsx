@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { MemoryRouter, Navigate, NavLink, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import Icon from "./components/Icon";
 import { api, User } from "./api";
 import { connect, isStandalone, isServer } from "./store";
 import { NeedSignIn, setToken, srv } from "./serverdb";
@@ -68,27 +69,37 @@ function MainApp() {
 
 function Shell() {
   const { user, isAdmin } = useApp();
+  const loc = useLocation();
+  const [c, setC] = useState<any>({});
+  useEffect(() => { api("/api/nav/counts").then(setC).catch(() => {}); }, [loc.pathname]);
+  const L = (to: string, icon: string, label: string, count?: number, alert?: boolean) => (
+    <NavLink to={to} end={to === "/"}><Icon name={icon} />{label}{count ? <span className={"count" + (alert ? " alert" : "")}>{count}</span> : null}</NavLink>);
+  const initials = (user!.full_name || "?").split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
   return (
     <div className="shell">
       <aside className="side">
-        <div className="brand"><b>Payroll</b><span>S V T V P &amp; Associates LLP</span></div>
+        <div className="brand"><div className="mark">S</div><div><b>Payroll</b><span>S V T V P &amp; Associates LLP</span></div></div>
         <nav className="nav" aria-label="Main">
-          <NavLink to="/" end>Overview</NavLink>
-          <NavLink to="/payroll">Payroll</NavLink>
-          <NavLink to="/people">People</NavLink>
-          <NavLink to="/attendance">Attendance</NavLink>
-          <NavLink to="/leave">Leave</NavLink>
-          <NavLink to="/advances">Advances</NavLink>
-          <NavLink to="/claims">Expense claims</NavLink>
-          <NavLink to="/notices">Noticeboard</NavLink>
-          <NavLink to="/tax">Salary TDS</NavLink>
-          <NavLink to="/compliance">Compliance</NavLink>
-          {isAdmin && <NavLink to="/exits">Exits and arrears</NavLink>}
-          {isAdmin && <><div className="sep" /><NavLink to="/settings">Settings</NavLink><NavLink to="/audit">Audit log</NavLink></>}
+          {L("/", "home", "Overview")}
+          <div className="group">Every month</div>
+          {L("/payroll", "payroll", "Payroll")}
+          {L("/attendance", "attendance", "Attendance")}
+          {L("/leave", "leave", "Leave", c.leave)}
+          {L("/claims", "claims", "Expense claims", c.claims)}
+          {L("/advances", "advances", "Advances and loans")}
+          <div className="group">People</div>
+          {L("/people", "people", "People")}
+          {L("/notices", "notice", "Noticeboard")}
+          {isAdmin && L("/exits", "exits", "Exits and arrears")}
+          <div className="group">Tax and compliance</div>
+          {L("/tax", "tax", "Salary TDS", c.tax)}
+          {L("/compliance", "compliance", "Compliance", c.overdue, true)}
+          {isAdmin && <><div className="group">Firm</div>{L("/settings", "settings", "Settings")}{L("/audit", "audit", "Audit log")}</>}
         </nav>
         <div className="who">
-          <b>{user!.full_name}</b>{isStandalone() ? "Data kept in this browser" : user!.role === "ADMIN" ? "Admin" : "HR"}
-          {isServer() && <button className="linkish" onClick={async () => { try { await srv("logout", { body: {} }); } catch { /* */ } setToken(""); location.reload(); }}>Sign out</button>}
+          <div className="av">{initials}</div>
+          <div><b>{user!.full_name}</b><span>{isStandalone() ? "Data kept in this browser" : user!.role === "ADMIN" ? "Admin" : "HR"}</span>
+            {isServer() && <button className="linkish" onClick={async () => { try { await srv("logout", { body: {} }); } catch { /* */ } setToken(""); location.reload(); }}>Sign out</button>}</div>
         </div>
       </aside>
       <main className="main">

@@ -41,19 +41,20 @@ export default function People() {
       {error && <div className="note err">{error}</div>}
       <div className="tablewrap">
         <table>
-          <thead><tr><th>Code</th><th>Name</th><th>Category</th><th>Department</th><th>Joined</th><th className="num">Monthly CTC / fee</th><th>Status</th><th>Onboarding</th><th>Needs</th></tr></thead>
+          <thead><tr><th>Person</th><th>Category</th><th>Department</th><th>Joined</th><th className="num">Monthly CTC / fee</th><th>Status</th><th>Onboarding</th><th>Needs</th></tr></thead>
           <tbody>
             {rows.map((e) => (
               <tr key={e.id} onClick={() => nav(`/people/${e.id}`)} style={{ cursor: "pointer" }}>
-                <td><Link to={`/people/${e.id}`} onClick={(ev) => ev.stopPropagation()}>{e.emp_code}</Link></td>
-                <td>{e.name}</td><td>{CATEGORY_LABEL[e.category]}</td><td>{e.department || "–"}</td><td>{dmy(e.doj)}</td>
+                <td><div className="person"><div className={`av c-${e.category}`}>{e.name.split(/\s+/).filter((w: string) => w.length > 1).map((w: string) => w[0]).slice(0, 2).join("").toUpperCase()}</div>
+                  <div><b><Link to={`/people/${e.id}`} onClick={(ev) => ev.stopPropagation()} style={{ textDecoration: "none" }}>{e.name}</Link></b><span>{e.emp_code}{e.designation ? `, ${e.designation}` : ""}</span></div></div></td>
+                <td>{CATEGORY_LABEL[e.category]}</td><td>{e.department || "–"}</td><td>{dmy(e.doj)}</td>
                 <td className="num">{rs(e.current_ctc)}</td>
                 <td><span className={"tag " + (STATUS_TAG[e.status] ?? "")}>{e.status === "REVIEW DUE" ? "Probation review due" : e.status.charAt(0) + e.status.slice(1).toLowerCase()}</span></td>
                 <td className="small">{e.onboarding_done}/{e.onboarding_total}</td>
                 <td>{e.missing.map((m: string) => <span key={m} className="tag err" style={{ marginRight: 4 }}>{m}</span>)}</td>
               </tr>
             ))}
-            {rows.length === 0 && <tr><td colSpan={9} className="muted">{data?.length ? "No one matches this filter." : "No one added yet. Start with Add person."}</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={8} className="muted">{data?.length ? "No one matches this filter." : "No one added yet. Start with Add person."}</td></tr>}
           </tbody>
         </table>
       </div>

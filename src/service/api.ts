@@ -739,6 +739,37 @@ async function letterContext(id: string, b: any) {
   return { e, company: settings.company, ctc, structure, prob, lines, settings, extra: { ...b, fnf_done: !!(await getDoc(`fnf/${id}`)) } };
 }
 
+async function dashboardMore(month: string, active: Emp[], runs: Record<string, any>, fin: Record<string, any>) {
+  const ms = month + "-01", me_ = E.monthEnd(ms);
+  const [cats, att, claims, lreq, subs, cal] = await Promise.all([loadCategories(), list("att", [["month", "==", month]]), list("exp"), list("lreq"), list("taxsub"),
+    handle("/api/compliance/calendar").catch(() => ({ items: [] }))]);
+  const cr = catRules(cats);
+  const inMonth = active.filter((e) => inService(e, ms, me_));
+  const needAtt = inMonth.filter((e) => cr[e.category]?.attendance);
+  const withAtt = needAtt.filter((e) => att.some((a: any) => a.emp_id === e._id && Object.keys(a.days || {}).length)).length;
+  let run: any = null;
+  if (runs[month]) { try { run = (await runDetail(month)).run; } catch { /* */ } }
+  const items = (cal.items || []) as any[];
+  const mine = items.filter((x) => x.month === month && ["tds", "pf", "esi"].includes(x.rate) && x.amount > 0);
+  const paid = mine.filter((x) => x.status === "DONE").length;
+  const steps = [
+    { key: "attendance", label: "Attendance", done: needAtt.length > 0 && withAtt === needAtt.length, detail: needAtt.length ? `${withAtt} of ${needAtt.length} recorded` : "Nobody needs attendance" },
+    { key: "review", label: "Review", done: !!run && run.with_errors === 0, detail: !run ? "Payroll not started" : run.with_errors ? `${run.with_errors} ${run.with_errors === 1 ? "person needs" : "people need"} fixing` : "No blocking issues" },
+    { key: "finalise", label: "Finalise", done: !!fin[month], detail: fin[month] ? `Locked ${fmtD(String(fin[month].finalized_at).slice(0, 10))}` : "Admin locks the month" },
+    { key: "statutory", label: "Pay TDS, PF, ESI", done: !!fin[month] && paid === mine.length, detail: !fin[month] ? "After finalising" : mine.length ? `${paid} of ${mine.length} paid` : "Nothing due" },
+  ];
+  const history = Object.keys(fin).sort().slice(-6).map((m) => ({ month: m, net: Number(fin[m].net_total) || 0, gross: Number(fin[m].gross_total) || 0, people: fin[m].employees }));
+  const gaps: Record<string, { id: string; name: string; emp_code: string }[]> = {};
+  for (const e of active) for (const f of missingFields(e)) (gaps[f] ||= []).push({ id: e._id, name: e.name, emp_code: e.emp_code });
+  return {
+    cycle: { month, steps, run: run ? { status: run.status, net_total: run.net_total, gross_total: run.gross_total, employees: run.employees, with_errors: run.with_errors } : null },
+    queue: { claims: claims.filter((c: any) => c.status === "PENDING").length, claims_amount: claims.filter((c: any) => c.status === "PENDING").reduce((t: number, c: any) => t + Number(c.amount), 0),
+      leave: lreq.filter((r: any) => r.status === "PENDING").length, tax: subs.filter((x: any) => x.status === "PENDING").length },
+    deadlines: items.filter((x) => x.status !== "DONE").sort((a, c) => (a.due < c.due ? -1 : 1)).slice(0, 6),
+    history, gaps: Object.entries(gaps).map(([field, people]) => ({ field, people })).sort((a, c) => c.people.length - a.people.length),
+  };
+}
+
 // ------------------------------------------------------------------ router
 type Opts = { method?: string; body?: any; form?: FormData };
 export async function handle(path: string, opts: Opts = {}): Promise<any> {
@@ -773,7 +804,15 @@ export async function handle(path: string, opts: Opts = {}): Promise<any> {
       onboarding_pending: active.filter((e) => (e.onboarding || []).some((o: any) => !o.done)).map((e) => ({ id: e._id, emp_code: e.emp_code, name: e.name, pending: e.onboarding.filter((o: any) => !o.done).map((o: any) => o.label) })),
       missing_data: active.filter((e) => missingFields(e).length).map((e) => ({ id: e._id, emp_code: e.emp_code, name: e.name, missing: missingFields(e) })),
       setup, last_run: last ? { id: last, month: last + "-01", status: fin[last] ? "FINALIZED" : "DRAFT" } : null, next_month: next + "-01",
+      ...(q.get("full") ? await dashboardMore(next, active, runs, fin) : {}),
     };
+  }
+  if (p === "/api/nav/counts") {
+    const [claims, lreq, subs] = await Promise.all([list("exp"), list("lreq"), list("taxsub")]);
+    let overdue = 0;
+    try { overdue = (await handle("/api/compliance/calendar")).items.filter((x: any) => x.status === "OVERDUE").length; } catch { /* */ }
+    return { claims: claims.filter((c: any) => c.status === "PENDING").length, leave: lreq.filter((r: any) => r.status === "PENDING").length,
+      tax: subs.filter((x: any) => x.status === "PENDING").length, overdue };
   }
 
   // ---- employees
